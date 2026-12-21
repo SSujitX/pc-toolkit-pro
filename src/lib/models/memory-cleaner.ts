@@ -75,19 +75,6 @@ export function defaultMemoryAreas(): Record<string, boolean> {
   return areas;
 }
 
-export function formatIntervalLabel(minutes: number): string {
-  if (minutes <= 0) return 'Off';
-  if (minutes < 60) return `Every ${minutes} min`;
-  const hours = minutes / 60;
-  if (Number.isInteger(hours)) return `Every ${hours}h`;
-  return `Every ${hours.toFixed(1)}h`;
-}
-
-export function freePhysicalPercent(stats: MemoryStats | null | undefined): number {
-  if (!stats || stats.physicalTotal <= 0) return 0;
-  return (stats.physicalAvail / stats.physicalTotal) * 100;
-}
-
 /** `memory-auto-optimized`: the Rust scheduler ran an interval / low-memory optimize. */
 export interface MemoryAutoOptimizedEvent {
   reason: OptimizeReason;
