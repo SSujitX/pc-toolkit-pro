@@ -42,24 +42,24 @@ const style = computed(() => ({
   height: var(--size);
   flex: none;
   place-items: center;
-  overflow: hidden;
-  border-radius: calc(var(--size) * 0.28);
 }
 .icon img {
   width: 100%;
   height: 100%;
   object-fit: contain;
-  image-rendering: auto;
 }
 .icon.plated {
   padding: calc(var(--size) * 0.12);
+  border-radius: var(--radius-tag);
   background: color-mix(in oklab, var(--foreground) 62%, var(--card));
 }
 .icon.initials {
+  border-radius: var(--radius-tag);
   background: oklch(0.9 0.05 var(--hue));
   color: oklch(0.38 0.09 var(--hue));
-  font-size: calc(var(--size) * 0.34);
-  font-weight: 750;
+  font-family: var(--font-display);
+  font-size: calc(var(--size) * 0.38);
+  font-weight: 600;
 }
 :global([data-theme='dark']) .icon.initials {
   background: oklch(0.34 0.06 var(--hue));
