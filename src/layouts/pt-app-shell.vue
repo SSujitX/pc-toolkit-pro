@@ -144,7 +144,9 @@ watch(
 }
 .sidebar-slot {
   position: relative;
-  z-index: 30;
+  /* Above the titlebar (z-index 40): a hover peek overlays the workspace, and the titlebar's
+     drag region must not cover the peeked brand row and its expand toggle. Dialogs use 80+. */
+  z-index: 50;
   width: var(--sidebar-width);
   min-width: var(--sidebar-width);
   flex: none;
