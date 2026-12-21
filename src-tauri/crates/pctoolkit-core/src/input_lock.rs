@@ -42,12 +42,17 @@ pub struct InputLockSettings {
     /// Optional word (lower-case letters and digits) that also unlocks when typed while locked.
     /// Empty = off. Stored as plain text: this is a convenience lock, not a credential.
     pub unlock_word: String,
+    /// Typing the word in any program locks as well. Only matters once a word is set, so nothing
+    /// listens to the keyboard while unlocked before the user has chosen one.
+    pub lock_with_word: bool,
     pub block_keyboard: bool,
     /// Every button (left, right, middle, side buttons) and the wheel.
     pub block_mouse_buttons: bool,
     /// Freeze the pointer as well. Off by default: the pointer keeps moving, so the screen
-    /// visibly stays alive, while clicks and scrolling do nothing.
-    pub block_mouse_move: bool,
+    /// visibly stays alive, while clicks and scrolling do nothing. Test builds stored this as
+    /// `blockMouseMove` with the opposite default; that name is ignored on purpose, so nobody
+    /// keeps a frozen pointer they never asked for.
+    pub freeze_pointer: bool,
 }
 
 impl Default for InputLockSettings {
@@ -56,9 +61,10 @@ impl Default for InputLockSettings {
             hotkey_enabled: false,
             shortcut: ShortcutSetting::default(),
             unlock_word: String::new(),
+            lock_with_word: true,
             block_keyboard: true,
             block_mouse_buttons: true,
-            block_mouse_move: false,
+            freeze_pointer: false,
         }
     }
 }
@@ -183,7 +189,7 @@ pub fn validate_settings(settings: &InputLockSettings) -> CoreResult<()> {
     {
         return Err(CoreError::InvalidInput(REASON_UNLOCK_WORD.into()));
     }
-    if !(settings.block_keyboard || settings.block_mouse_buttons || settings.block_mouse_move) {
+    if !(settings.block_keyboard || settings.block_mouse_buttons || settings.freeze_pointer) {
         return Err(CoreError::InvalidInput(REASON_NOTHING_BLOCKED.into()));
     }
     Ok(())
@@ -198,6 +204,7 @@ pub fn platform_config(settings: &InputLockSettings) -> CoreResult<InputLockConf
     let word_keys: Vec<u32> = settings.unlock_word.bytes().map(|b| u32::from(b.to_ascii_uppercase())).collect();
     Ok(InputLockConfig {
         unlock_word: UnlockWord::new(&word_keys),
+        lock_with_word: settings.lock_with_word,
         shortcut: LockShortcut {
             ctrl: settings.shortcut.ctrl,
             alt: settings.shortcut.alt,
@@ -207,7 +214,7 @@ pub fn platform_config(settings: &InputLockSettings) -> CoreResult<InputLockConf
         hotkey_enabled: settings.hotkey_enabled,
         block_keyboard: settings.block_keyboard,
         block_mouse_buttons: settings.block_mouse_buttons,
-        block_mouse_move: settings.block_mouse_move,
+        freeze_pointer: settings.freeze_pointer,
     })
 }
 
@@ -260,7 +267,7 @@ fn lock_session_record(
         detail_lines.push(format!("Clicks blocked: {}", stats.blocked_clicks));
         detail_lines.push(format!("Scroll steps blocked: {}", stats.blocked_scrolls));
     }
-    if settings.block_mouse_move {
+    if settings.freeze_pointer {
         targets.push("mouse movement");
     }
     detail_lines.insert(0, format!("Locked: {}", targets.join(", ")));
@@ -347,7 +354,7 @@ mod tests {
         assert!(!settings.hotkey_enabled);
         let config = platform_config(&settings).unwrap();
         assert!(config.block_keyboard && config.block_mouse_buttons);
-        assert!(!config.block_mouse_move, "the pointer keeps moving unless the user freezes it");
+        assert!(!config.freeze_pointer, "the pointer keeps moving unless the user freezes it");
         assert_eq!(config.shortcut, LockShortcut { ctrl: true, alt: true, shift: true, vk: 0x4C });
     }
 
@@ -356,7 +363,7 @@ mod tests {
         let settings = InputLockSettings {
             block_keyboard: false,
             block_mouse_buttons: false,
-            block_mouse_move: false,
+            freeze_pointer: false,
             ..InputLockSettings::default()
         };
         assert!(matches!(validate_settings(&settings), Err(CoreError::InvalidInput(_))));
@@ -369,7 +376,7 @@ mod tests {
         // A shortcut that could not be typed back would leave no way to unlock.
         let unsafe_shortcut = r#"{"shortcut":{"ctrl":false,"alt":false,"shift":false,"key":"KeyA"}}"#;
         assert_eq!(parse_settings(unsafe_shortcut), InputLockSettings::default());
-        let nothing = r#"{"blockKeyboard":false,"blockMouseButtons":false,"blockMouseMove":false}"#;
+        let nothing = r#"{"blockKeyboard":false,"blockMouseButtons":false,"freezePointer":false}"#;
         assert_eq!(parse_settings(nothing), InputLockSettings::default());
     }
 
@@ -408,10 +415,19 @@ mod tests {
 
     #[test]
     fn partial_files_keep_the_remaining_defaults() {
-        let parsed = parse_settings(r#"{"hotkeyEnabled":true,"blockMouseMove":true}"#);
+        let parsed = parse_settings(r#"{"hotkeyEnabled":true,"freezePointer":true}"#);
         assert!(parsed.hotkey_enabled && parsed.block_keyboard && parsed.block_mouse_buttons);
-        assert!(parsed.block_mouse_move);
+        assert!(parsed.freeze_pointer);
         assert_eq!(parsed.shortcut, ShortcutSetting::default());
+    }
+
+    #[test]
+    fn a_pointer_frozen_by_a_test_build_moves_again() {
+        let stored = r#"{"hotkeyEnabled":true,"unlockWord":"yyyy","blockKeyboard":true,"blockMouseButtons":true,"blockMouseMove":true}"#;
+        let parsed = parse_settings(stored);
+        assert!(!parsed.freeze_pointer);
+        assert_eq!(parsed.unlock_word, "yyyy", "the rest of the file still counts");
+        assert!(parsed.lock_with_word, "a word set before this option existed locks as well");
     }
 
     #[test]
@@ -432,7 +448,7 @@ mod tests {
 
         let mouse_only = InputLockSettings {
             block_keyboard: false,
-            block_mouse_move: true,
+            freeze_pointer: true,
             unlock_word: "yyyy".into(),
             ..InputLockSettings::default()
         };
