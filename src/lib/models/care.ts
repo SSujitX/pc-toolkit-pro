@@ -183,9 +183,9 @@ export function careItemKey(item: Pick<CareItem, 'category' | 'id'>): string {
   return `${item.category}:${item.id}`;
 }
 
-/** Badge count of a category (underlying entries of fixable items, else item rows). */
+/** Badge count of a category: the rows the user can act on, never the files behind them. */
 export function careIssueCount(scan: CareCategoryScan): number {
-  const fixable = scan.items.filter((i) => i.fixable).reduce((sum, i) => sum + Math.max(1, i.count), 0);
+  const fixable = scan.items.filter((i) => i.fixable).length;
   return fixable > 0 ? fixable : scan.items.length;
 }
 
