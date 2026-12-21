@@ -30,7 +30,7 @@ use pctoolkit_platform::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::history::{append_history, history_now_ms, HistoryOutcome, HistoryWrite};
+use crate::history::{append_history, history_now_ms, outcome_counts, HistoryOutcome, HistoryWrite};
 use crate::shared::{CoreError, CoreResult};
 
 pub use icons::ProgramIcon;
@@ -557,7 +557,7 @@ where
         category: "uninstaller".into(),
         title_key: "history.titles.uninstaller".into(),
         summary: format!(
-            "{name} · {}",
+            "{name}: {}",
             match status {
                 UninstallStatus::Completed => "uninstalled",
                 UninstallStatus::CompletedRebootRequired => "uninstalled, restart required",
@@ -931,10 +931,12 @@ where
         category: "uninstaller".into(),
         title_key: "history.titles.uninstallerCleanup".into(),
         summary: format!(
-            "{program_label} · {} removed · {} skipped · {} failed",
-            result.removed_count + result.pending_reboot_count,
-            result.skipped_need_admin_count,
-            result.failed_count
+            "{program_label}: {}",
+            outcome_counts(&[
+                ((result.removed_count + result.pending_reboot_count) as u64, "removed"),
+                (result.skipped_need_admin_count as u64, "skipped"),
+                (result.failed_count as u64, "failed"),
+            ])
         ),
         started_at_ms: started_ms,
         finished_at_ms: history_now_ms(),
