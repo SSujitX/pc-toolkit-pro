@@ -12,7 +12,7 @@ use pctoolkit_core::input_lock::{
     save_input_lock_settings, InputLockSettings, ShortcutCheck, ShortcutSetting, UnlockWordCheck,
 };
 use pctoolkit_core::CoreError;
-use pctoolkit_platform::input_lock::{HotkeyStatus, InputLock, LockChange};
+use pctoolkit_platform::input_lock::{InputLock, LockChange, LockTriggers, TriggerStatus};
 use serde::Serialize;
 use tauri::AppHandle;
 
@@ -23,11 +23,12 @@ pub const INPUT_LOCK_CHANGED: &str = "input-lock-changed";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub enum LockHotkeyState {
-    /// The user has not enabled the global lock shortcut.
+pub enum LockTriggerState {
+    /// The user has not asked for it.
     Off,
-    Registered,
-    /// Another program already uses this combination; locking from the page still works.
+    Ready,
+    /// Another program already uses the shortcut, or Windows refused to report typing; locking
+    /// from the page still works.
     Unavailable,
 }
 
@@ -36,7 +37,10 @@ pub enum LockHotkeyState {
 pub struct InputLockState {
     pub settings: InputLockSettings,
     pub locked: bool,
-    pub hotkey: LockHotkeyState,
+    /// Locking with the shortcut from any program.
+    pub hotkey: LockTriggerState,
+    /// Locking by typing the word in any program.
+    pub word: LockTriggerState,
     /// False when the hook thread could not start (or on a platform without input hooks).
     pub available: bool,
     /// Without elevation, windows that run as administrator keep receiving input.
@@ -52,7 +56,7 @@ pub struct InputLockChanged {
 struct Runtime {
     lock: Option<InputLock>,
     settings: Mutex<InputLockSettings>,
-    hotkey: Mutex<LockHotkeyState>,
+    triggers: Mutex<LockTriggers>,
 }
 
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
@@ -60,21 +64,21 @@ static RUNTIME: OnceLock<Runtime> = OnceLock::new();
 /// writing the history record never delays input handling.
 static CHANGES: OnceLock<Mutex<Sender<LockChange>>> = OnceLock::new();
 
-fn hotkey_state(status: HotkeyStatus) -> LockHotkeyState {
+fn trigger_state(status: TriggerStatus) -> LockTriggerState {
     match status {
-        HotkeyStatus::Off => LockHotkeyState::Off,
-        HotkeyStatus::Registered => LockHotkeyState::Registered,
-        HotkeyStatus::Unavailable => LockHotkeyState::Unavailable,
+        TriggerStatus::Off => LockTriggerState::Off,
+        TriggerStatus::Ready => LockTriggerState::Ready,
+        TriggerStatus::Unavailable => LockTriggerState::Unavailable,
     }
 }
 
-/// Apply settings to the hook thread and remember the resulting hotkey state.
+/// Apply settings to the hook thread and remember which ways to lock are ready.
 fn apply(runtime: &Runtime, settings: &InputLockSettings) -> Result<(), CoreError> {
     let Some(lock) = runtime.lock.as_ref() else {
         return Ok(());
     };
-    let status = lock.configure(platform_config(settings)?)?;
-    *runtime.hotkey.lock().unwrap_or_else(|e| e.into_inner()) = hotkey_state(status);
+    let triggers = lock.configure(platform_config(settings)?)?;
+    *runtime.triggers.lock().unwrap_or_else(|e| e.into_inner()) = triggers;
     Ok(())
 }
 
@@ -92,7 +96,7 @@ fn runtime() -> &'static Runtime {
         let runtime = Runtime {
             lock: lock.ok(),
             settings: Mutex::new(settings.clone()),
-            hotkey: Mutex::new(LockHotkeyState::Off),
+            triggers: Mutex::new(LockTriggers { hotkey: TriggerStatus::Off, word: TriggerStatus::Off }),
         };
         if let Err(error) = apply(&runtime, &settings) {
             log::warn!("input_lock_configure_failed error={error}");
@@ -102,10 +106,12 @@ fn runtime() -> &'static Runtime {
 }
 
 fn snapshot(runtime: &Runtime) -> InputLockState {
+    let triggers = *runtime.triggers.lock().unwrap_or_else(|e| e.into_inner());
     InputLockState {
         settings: runtime.settings.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         locked: runtime.lock.as_ref().is_some_and(InputLock::is_locked),
-        hotkey: *runtime.hotkey.lock().unwrap_or_else(|e| e.into_inner()),
+        hotkey: trigger_state(triggers.hotkey),
+        word: trigger_state(triggers.word),
         available: runtime.lock.is_some(),
         elevated: pctoolkit_platform::is_user_admin(),
     }
@@ -115,7 +121,7 @@ fn unavailable() -> CoreError {
     CoreError::OperationFailed("input lock unavailable".into())
 }
 
-/// Start the hook thread (idle until locked) and register the lock shortcut when enabled.
+/// Start the hook thread and the ways to lock the user enabled (shortcut, word).
 pub fn start_input_lock(app: AppHandle) {
     let (changes_tx, changes_rx) = mpsc::channel::<LockChange>();
     if CHANGES.set(Mutex::new(changes_tx)).is_err() {
