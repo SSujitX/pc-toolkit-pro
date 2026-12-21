@@ -1,17 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import {
-  Battery,
-  CircuitBoard,
-  Cpu,
-  HardDrive,
-  Info,
-  Monitor,
-  RefreshCw,
-  Server,
-  Zap,
-} from '@lucide/vue';
+import { Check, Copy, Info, RefreshCw } from '@lucide/vue';
 import PtPageShell from '@/components/custom/pt-page-shell.vue';
 import PtOperationWorkspace from '@/components/custom/pt-operation-workspace.vue';
 import { formatBytes } from '@/lib/utils/format';
@@ -23,15 +13,12 @@ const nowMs = ref(Date.now());
 let elapsedTimer: number | null = null;
 
 const isBusy = computed(() => store.loading);
-const progressPct = computed(() => {
-  if (!store.progress?.total) return isBusy.value ? 18 : 0;
-  return Math.round((store.progress.current / store.progress.total) * 100);
-});
+const progressPct = computed(() =>
+  store.progress?.total ? Math.round((store.progress.current / store.progress.total) * 100) : 0
+);
 
 const phaseLabel = computed(() => {
   switch (store.progress?.phase) {
-    case 'metrics':
-      return t('information.phaseMetrics');
     case 'hardware':
       return t('information.phaseHardware');
     case 'gpu':
@@ -44,17 +31,138 @@ const phaseLabel = computed(() => {
 });
 
 const stats = computed(() => [
-  {
-    label: t('information.elapsed'),
-    value: t('common.elapsedSeconds', { count: elapsedSec.value }),
-  },
-  {
-    label: t('information.loadingSource'),
-    value: store.progress
-      ? `${store.progress.current} / ${store.progress.total}`
-      : '—',
-  },
+  { label: t('common.elapsed'), value: t('common.elapsedSeconds', { count: elapsedSec.value }) },
 ]);
+
+/** The platform layer writes these when Windows reports nothing for a field. */
+const MISSING = new Set(['', '-', 'unknown', 'n/a', 'none', 'unknown cpu', 'not reported by windows']);
+function known(value: string | null | undefined): string {
+  const text = (value ?? '').trim();
+  return MISSING.has(text.toLowerCase()) ? '' : text;
+}
+
+interface Fact {
+  label: string;
+  value: string;
+}
+interface Sheet {
+  id: string;
+  title: string;
+  lead: string;
+  facts: Fact[];
+}
+
+/** One sheet per part. Fields Windows did not report are left out instead of printed as "Unknown". */
+const sheets = computed<Sheet[]>(() => {
+  const i = store.info;
+  if (!i) return [];
+  const fact = (key: string, value: string | null | undefined): Fact[] =>
+    known(value) ? [{ label: t(`information.facts.${key}`), value: known(value) }] : [];
+  const usage = (used: number, total: number, percent: number) =>
+    t('information.usage', { used: formatBytes(used), total: formatBytes(total), percent: Math.round(percent) });
+  // Displays arrive as "Name | Maker", with "Unknown" for a maker Windows does not know.
+  const list = (values: string[], key: string): Fact[] =>
+    values.map((v) => v.split(' | ').filter((part) => known(part)).join(', ')).filter(Boolean).map((value, n, all) => ({
+      label: all.length > 1 ? t(`information.facts.${key}Nth`, { n: n + 1 }) : t(`information.facts.${key}`),
+      value,
+    }));
+
+  const all: Sheet[] = [
+    {
+      id: 'system',
+      title: t('information.sheets.system'),
+      lead: [known(i.osEdition), known(i.osVersion)].filter(Boolean).join(' '),
+      facts: [
+        ...fact('build', i.osBuild),
+        ...fact('experience', i.osExperience),
+        ...fact('computer', i.hostname),
+        ...fact('account', i.username),
+        ...fact('model', i.systemModel),
+        ...fact('uptime', i.uptime),
+      ],
+    },
+    {
+      id: 'processor',
+      title: t('information.sheets.processor'),
+      lead: known(i.cpuName),
+      facts: [
+        ...(i.cpuCores
+          ? [{ label: t('information.facts.cores'), value: t('information.coresValue', { cores: i.cpuCores, threads: i.cpuThreads }) }]
+          : []),
+        ...fact('speed', i.cpuFrequency),
+        ...fact('cache', i.cpuCache),
+        ...fact('socket', i.cpuSocket),
+        { label: t('information.facts.load'), value: `${Math.round(i.cpuUsage)}%` },
+      ],
+    },
+    {
+      id: 'memory',
+      title: t('information.sheets.memory'),
+      lead: t('information.installed', { size: formatBytes(i.memoryTotal) }),
+      facts: [
+        { label: t('information.facts.inUse'), value: usage(i.memoryUsed, i.memoryTotal, i.memoryPercent) },
+        ...fact('module', i.ramName),
+        ...fact('type', i.ramType),
+        ...fact('speed', i.ramSpeed),
+        ...fact('slotsUsed', i.ramSlotsUsed),
+        ...fact('maxMemory', i.maxMemoryCapacity),
+      ],
+    },
+    {
+      id: 'graphics',
+      title: t('information.sheets.graphics'),
+      lead: known(i.gpuName),
+      facts: [
+        ...(i.gpuUsage != null ? [{ label: t('information.facts.load'), value: `${Math.round(i.gpuUsage)}%` }] : []),
+        ...(i.gpuMemoryTotal
+          ? [{
+              label: t('information.facts.videoMemory'),
+              value: t('monitor.usedOf', { used: formatBytes(i.gpuMemoryUsed ?? 0), total: formatBytes(i.gpuMemoryTotal) }),
+            }]
+          : []),
+        ...(i.gpuTemperature != null
+          ? [{ label: t('information.facts.temperature'), value: `${Math.round(i.gpuTemperature)} °C` }]
+          : []),
+        ...list(i.monitors, 'display'),
+      ],
+    },
+    {
+      id: 'storage',
+      title: t('information.sheets.storage'),
+      lead: known(i.diskDevice),
+      facts: [
+        ...fact('type', i.diskType),
+        { label: t('information.facts.systemDisk'), value: usage(i.diskUsed, i.diskTotal, i.diskPercent) },
+        { label: t('information.facts.free'), value: formatBytes(i.diskFree) },
+        ...list(i.storageDevices, 'drive'),
+      ],
+    },
+    {
+      id: 'motherboard',
+      title: t('information.sheets.motherboard'),
+      lead: known(i.motherboardProduct),
+      facts: [
+        ...fact('maker', i.motherboardManufacturer),
+        ...fact('revision', i.motherboardVersion),
+        ...fact('chipset', i.chipset),
+        ...fact('bios', [known(i.biosVersion), known(i.biosManufacturer)].filter(Boolean).join(', ')),
+        ...fact('biosDate', i.biosDate),
+        ...fact('memorySlots', i.memorySlotsTotal),
+      ],
+    },
+    {
+      id: 'power',
+      title: t('information.sheets.power'),
+      lead: known(i.powerSupplyName),
+      facts: [
+        ...fact('powerPlan', i.powerPlan),
+        ...fact('acLine', i.acLineStatus),
+        ...list(i.batteries, 'battery'),
+      ],
+    },
+  ];
+  return all.filter((sheet) => sheet.lead || sheet.facts.length);
+});
 
 // Elapsed derives from the store's start timestamp, so it stays right after re-mounting mid-run.
 const elapsedSec = computed(() =>
@@ -84,252 +192,113 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <PtPageShell
-    :title="t('information.title')"
-    :subtitle="t('information.subtitle')"
-    content-mode="workspace"
-  >
+  <PtPageShell :title="t('information.title')" content-mode="workspace">
     <template #actions>
       <button type="button" class="pt-btn" :disabled="store.loading" @click="store.load()">
-        <RefreshCw :size="16" />
+        <RefreshCw :size="14" :stroke-width="2" aria-hidden="true" />
         {{ t('common.refresh') }}
       </button>
-      <button
-        type="button"
-        class="pt-btn pt-btn-primary"
-        :disabled="!store.info || store.loading"
-        @click="store.copy()"
-      >
-        {{ store.copied ? t('common.copied') : t('common.copy') }}
+      <button type="button" class="pt-btn" :disabled="!store.info || store.loading" @click="store.copy()">
+        <component :is="store.copied ? Check : Copy" :size="14" :stroke-width="2" aria-hidden="true" />
+        {{ store.copied ? t('information.reportCopied') : t('information.copyReport') }}
       </button>
     </template>
 
     <PtOperationWorkspace
       v-if="isBusy"
-      :status="t('information.loadingStatus')"
+      :status="t('information.loadingTitle')"
       :title="t('information.loadingTitle')"
-      :source-label="t('information.loadingSource')"
       :source-value="phaseLabel"
-      :source-icon="Info"
       :progress="progressPct"
       :stats="stats"
-      :hint="t('information.loadingHint')"
       :icon="Info"
       :cancellable="false"
     />
 
-    <div v-else-if="store.info" class="sections">
-      <section class="card">
-        <div class="card-top">
-          <Cpu :size="18" />
-          <span>{{ t('information.processor') }}</span>
+    <div v-else-if="store.info" class="report pt-panel">
+      <section v-for="sheet in sheets" :key="sheet.id" class="sheet">
+        <h2 class="pt-section-title">{{ sheet.title }}</h2>
+        <div>
+          <p v-if="sheet.lead" class="lead">{{ sheet.lead }}</p>
+          <dl v-if="sheet.facts.length">
+            <div v-for="(fact, index) in sheet.facts" :key="index">
+              <dt>{{ fact.label }}</dt>
+              <dd>{{ fact.value }}</dd>
+            </div>
+          </dl>
         </div>
-        <p class="lead">{{ store.info.cpuName }}</p>
-        <p>
-          {{ store.info.cpuCores }} cores, {{ store.info.cpuThreads }} threads ·
-          {{ store.info.cpuUsage.toFixed(1) }}%
-        </p>
-        <p>{{ store.info.cpuFrequency }}</p>
-        <p>{{ store.info.cpuCache }}</p>
-        <p>Socket: {{ store.info.cpuSocket }}</p>
-      </section>
-
-      <section class="card">
-        <div class="card-top">
-          <HardDrive :size="18" />
-          <span>{{ t('information.disk') }}</span>
-        </div>
-        <p class="lead">{{ store.info.diskDevice }}</p>
-        <p>{{ store.info.diskType }}</p>
-        <p>
-          {{ formatBytes(store.info.diskUsed) }} / {{ formatBytes(store.info.diskTotal) }} ({{
-            store.info.diskPercent.toFixed(1)
-          }}%)
-        </p>
-        <p>Free: {{ formatBytes(store.info.diskFree) }}</p>
-      </section>
-
-      <section class="card">
-        <div class="card-top">
-          <HardDrive :size="18" />
-          <span>{{ t('information.memory') }}</span>
-        </div>
-        <p class="lead">
-          {{ formatBytes(store.info.memoryUsed) }} / {{ formatBytes(store.info.memoryTotal) }}
-        </p>
-        <p>Available: {{ formatBytes(store.info.memoryAvailable) }}</p>
-        <p>RAM: {{ store.info.ramName }}</p>
-        <p>{{ store.info.ramType }} · {{ store.info.ramSpeed }} · {{ store.info.ramSlotsUsed }}</p>
-      </section>
-
-      <section class="card">
-        <div class="card-top">
-          <span class="gpu-dot" />
-          <span>{{ t('information.gpu') }}</span>
-        </div>
-        <p class="lead">{{ store.info.gpuName }}</p>
-        <p v-if="store.info.gpuUsage != null">
-          {{ store.info.gpuUsage.toFixed(0) }}% ·
-          {{ formatBytes(store.info.gpuMemoryUsed ?? 0) }} /
-          {{ formatBytes(store.info.gpuMemoryTotal ?? 0) }}
-          <template v-if="store.info.gpuTemperature != null">
-            · {{ store.info.gpuTemperature }}°C
-          </template>
-        </p>
-      </section>
-
-      <section class="card">
-        <div class="card-top">
-          <CircuitBoard :size="18" />
-          <span>{{ t('information.motherboard') }}</span>
-        </div>
-        <p class="lead">{{ store.info.motherboardProduct }}</p>
-        <p>{{ store.info.motherboardManufacturer }} · {{ store.info.motherboardVersion }}</p>
-        <p>Chipset: {{ store.info.chipset }}</p>
-        <p>BIOS: {{ store.info.biosVersion }} ({{ store.info.biosManufacturer }})</p>
-        <p>BIOS date: {{ store.info.biosDate }}</p>
-        <p>Model: {{ store.info.systemModel }}</p>
-        <p>
-          Memory slots: {{ store.info.memorySlotsTotal }} · Max {{ store.info.maxMemoryCapacity }}
-        </p>
-      </section>
-
-      <section class="card">
-        <div class="card-top">
-          <Zap :size="18" />
-          <span>{{ t('information.powerSupply') }}</span>
-        </div>
-        <p class="lead">{{ store.info.powerSupplyName }}</p>
-        <p v-if="store.info.batteries.length" class="with-icon">
-          <Battery :size="14" />
-          {{ store.info.batteries.join(' · ') }}
-        </p>
-      </section>
-
-      <section class="card">
-        <div class="card-top">
-          <Monitor :size="18" />
-          <span>{{ t('information.monitors') }}</span>
-        </div>
-        <p v-for="(m, i) in store.info.monitors" :key="i">{{ m }}</p>
-        <p v-if="!store.info.monitors.length" class="muted">—</p>
-      </section>
-
-      <section class="card">
-        <div class="card-top">
-          <HardDrive :size="18" />
-          <span>{{ t('information.storage') }}</span>
-        </div>
-        <p v-for="(s, i) in store.info.storageDevices" :key="i">
-          Storage {{ i + 1 }}: {{ s }}
-        </p>
-        <p v-if="!store.info.storageDevices.length" class="muted">—</p>
-      </section>
-
-      <section class="card wide">
-        <div class="card-top">
-          <Server :size="18" />
-          <span>{{ t('information.system') }}</span>
-        </div>
-        <p class="lead">{{ store.info.hostname }} · {{ store.info.username }}</p>
-        <p>{{ store.info.osEdition }} {{ store.info.osVersion }} (Build {{ store.info.osBuild }})</p>
-        <p>{{ store.info.osExperience }}</p>
-        <p>{{ t('information.uptime') }}: {{ store.info.uptime }}</p>
       </section>
     </div>
 
-    <div v-else class="state empty">
-      <h3>{{ store.error ? t('information.loadFailed') : t('information.unavailableTitle') }}</h3>
-      <p>{{ t('information.unavailableBody') }}</p>
-      <p v-if="store.error" class="error-detail">{{ store.error }}</p>
+    <div v-else class="empty">
+      <h2 class="pt-section-title">{{ t('information.loadFailed') }}</h2>
+      <p class="pt-note">{{ t('information.loadFailedBody') }}</p>
+      <code v-if="store.error">{{ store.error }}</code>
+      <button type="button" class="pt-btn" @click="store.load()">{{ t('information.tryAgain') }}</button>
     </div>
   </PtPageShell>
 </template>
 
 <style scoped>
-.sections {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-  padding: 4px 2px 12px;
-  overflow: auto;
+/* A spec sheet: part name in the margin, its data beside it. */
+.report {
   min-height: 0;
-  height: 100%;
+  overflow: auto;
+  user-select: text;
 }
-.card {
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  background: color-mix(in srgb, var(--card) 92%, white);
-  box-shadow: 0 1px 0 color-mix(in srgb, var(--foreground) 4%, transparent);
-  padding: 14px 16px;
+.sheet {
+  display: grid;
+  grid-template-columns: 132px minmax(0, 1fr);
+  gap: 20px;
+  padding: 14px 18px 16px;
 }
-.card.wide {
-  grid-column: 1 / -1;
+.sheet + .sheet {
+  border-top: 1px solid var(--border);
 }
-.card-top {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 10px;
-  font-size: 0.75rem;
-  font-weight: 600;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
+.sheet h2 {
   color: var(--muted-foreground);
-}
-.gpu-dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 999px;
-  background: #22c55e;
 }
 .lead {
+  margin: 0 0 8px;
   font-size: 0.9375rem;
   font-weight: 600;
-  color: var(--foreground);
+  line-height: 1.3;
 }
-p {
-  margin: 0 0 4px;
+dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px 28px;
+  margin: 0;
+}
+dl > div {
+  display: grid;
+  grid-template-columns: 116px minmax(0, 1fr);
+  gap: 10px;
   font-size: 0.8125rem;
-  color: var(--foreground);
+  line-height: 1.45;
 }
-.muted {
+dt {
   color: var(--muted-foreground);
 }
-.with-icon {
+dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.empty {
   display: flex;
-  align-items: center;
-  gap: 6px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  max-width: 60ch;
 }
-.state {
+.empty code {
   color: var(--muted-foreground);
-  font-size: 0.875rem;
-  padding: 28px 8px;
-}
-.state.empty {
-  max-width: 36rem;
-  margin: 24px auto;
-}
-.state.empty h3 {
-  margin: 0 0 8px;
-  font-size: 1rem;
-  color: var(--foreground);
-}
-.state.empty p {
-  margin: 0 0 8px;
-  line-height: 1.5;
-}
-.error-detail {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.75rem;
-  opacity: 0.85;
+  user-select: text;
 }
-@media (max-width: 900px) {
-  .sections {
-    grid-template-columns: 1fr;
-  }
-  .card.wide {
-    grid-column: auto;
+@media (max-width: 1040px) {
+  dl {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 </style>
