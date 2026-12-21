@@ -7,6 +7,7 @@ import {
   type InputLockShortcut,
   type InputLockState,
   type ShortcutCheck,
+  type UnlockWordCheck,
 } from '@/lib/models/input-lock';
 
 export class InputLockService {
@@ -20,6 +21,10 @@ export class InputLockService {
 
   static checkShortcut(shortcut: InputLockShortcut): Promise<ShortcutCheck> {
     return invoke('check_input_lock_shortcut', { shortcut });
+  }
+
+  static checkUnlockWord(word: string): Promise<UnlockWordCheck> {
+    return invoke('check_input_lock_unlock_word', { word });
   }
 
   static lock(): Promise<InputLockState> {
