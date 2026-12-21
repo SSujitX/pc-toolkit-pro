@@ -10,7 +10,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
-use crate::history::{append_history, history_now_ms, HistoryOutcome, HistoryWrite};
+use crate::history::{append_history, code_label, history_now_ms, HistoryOutcome, HistoryWrite};
 use crate::shared::{CoreError, CoreResult};
 
 static CANCELLED: AtomicBool = AtomicBool::new(false);
@@ -45,6 +45,16 @@ impl OptimizeReason {
             Self::Schedule => "schedule",
             Self::LowMemory => "lowMemory",
             Self::Tray => "tray",
+        }
+    }
+
+    /// Why it ran, for the Activity History line.
+    fn history_text(self) -> &'static str {
+        match self {
+            Self::Manual => "Started from the Memory Cleaner page",
+            Self::Schedule => "Ran on schedule",
+            Self::LowMemory => "Ran because free memory was low",
+            Self::Tray => "Started from the title bar or tray",
         }
     }
 }
@@ -307,14 +317,7 @@ pub fn optimize_memory(
         append_history(HistoryWrite {
             category: "memoryCleaner".into(),
             title_key: "history.titles.memoryCleaner".into(),
-            summary: format!(
-                "{} · freed {} · {} ok / {} skipped / {} failed",
-                reason.as_str(),
-                crate::shared::format_size(mem.freed_bytes),
-                ok,
-                skipped,
-                failed
-            ),
+            summary: reason.history_text().into(),
             started_at_ms,
             finished_at_ms,
             outcome,
@@ -348,7 +351,7 @@ pub fn optimize_memory(
             selected_item_count: areas.len() as u32,
             affected_item_count: 0,
             failed_item_count: 0,
-            detail_lines: vec!["Memory optimization cancelled.".into()],
+            detail_lines: Vec::new(),
             action: format!("optimize_memory:{}", reason.as_str()),
             detail: Some("cancelled".into()),
         });
@@ -437,13 +440,16 @@ pub fn auto_clean_tick() -> Option<(OptimizeReason, CoreResult<MemoryOptimizeRes
 
 fn format_area_line(outcome: &AreaOutcome) -> String {
     let status = match outcome.status {
-        AreaStatus::Ok => "ok",
+        AreaStatus::Ok => "cleaned",
         AreaStatus::Skipped => "skipped",
         AreaStatus::Failed => "failed",
     };
-    match &outcome.detail {
-        Some(detail) => format!("{}: {} ({})", outcome.id.as_str(), status, detail),
-        None => format!("{}: {}", outcome.id.as_str(), status),
+    let area = code_label(outcome.id.as_str());
+    match outcome.detail.as_deref() {
+        Some("skippedNeedAdmin") => format!("{area}: skipped, needs administrator rights"),
+        Some("skippedUnsupportedOs") => format!("{area}: skipped, not available on this Windows version"),
+        Some(detail) => format!("{area}: {status} ({})", code_label(detail).to_lowercase()),
+        None => format!("{area}: {status}"),
     }
 }
 
