@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { Check, ChevronDown, HardDrive } from '@lucide/vue';
+import { ChevronDown } from '@lucide/vue';
 import { formatBytes } from '@/lib/utils/format';
 import type { DeepCleanupDrive } from '@/lib/models/deep-cleaner';
 
@@ -56,49 +56,37 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onDocumentPoin
   <div ref="root" class="drives" @keydown="onKey">
     <button
       type="button"
-      class="pt-btn drives-btn"
+      class="pt-btn"
       :disabled="disabled || !drives.length"
       :aria-expanded="open"
       aria-haspopup="true"
-      :title="t('deepCleaner.drives.hint')"
       @click="open = !open"
     >
-      <HardDrive :size="15" :stroke-width="1.9" aria-hidden="true" />
-      <span>{{ buttonLabel }}</span>
-      <ChevronDown :size="14" :stroke-width="2" aria-hidden="true" class="chev" :class="{ up: open }" />
+      {{ buttonLabel }}
+      <ChevronDown :size="14" :stroke-width="2" aria-hidden="true" />
     </button>
 
     <div v-if="open" class="menu" role="group" :aria-label="t('deepCleaner.drives.title')">
-      <p class="menu-title">{{ t('deepCleaner.drives.title') }}</p>
-      <ul>
-        <li v-for="drive in drives" :key="drive.letter">
-          <button
-            type="button"
-            class="drive-row"
-            role="menuitemcheckbox"
-            :aria-checked="drive.selected"
-            :class="{ locked: drive.system, on: drive.selected }"
-            :disabled="drive.system || disabled"
-            @click="onToggle(drive)"
-          >
-            <span class="box" aria-hidden="true">
-              <Check v-if="drive.selected" :size="12" :stroke-width="3" />
-            </span>
-            <HardDrive :size="15" :stroke-width="1.8" aria-hidden="true" class="drive-icon" />
-            <span class="drive-copy">
-              <strong>{{ driveName(drive) }}</strong>
-              <small>{{
-                t('deepCleaner.drives.space', {
-                  free: formatBytes(drive.freeBytes),
-                  total: formatBytes(drive.totalBytes),
-                })
-              }}</small>
-            </span>
-            <span v-if="drive.system" class="always">{{ t('deepCleaner.drives.always') }}</span>
-          </button>
-        </li>
-      </ul>
-      <p class="menu-hint">{{ t('deepCleaner.drives.hint') }}</p>
+      <h3>{{ t('deepCleaner.drives.title') }}</h3>
+      <label v-for="drive in drives" :key="drive.letter">
+        <input
+          type="checkbox"
+          :checked="drive.selected"
+          :disabled="drive.system || disabled"
+          @change="onToggle(drive)"
+        />
+        <span>
+          <strong>{{ driveName(drive) }}</strong>
+          <small>
+            {{
+              drive.system
+                ? t('deepCleaner.drives.always')
+                : t('deepCleaner.drives.space', { free: formatBytes(drive.freeBytes), total: formatBytes(drive.totalBytes) })
+            }}
+          </small>
+        </span>
+      </label>
+      <p>{{ t('deepCleaner.drives.hint') }}</p>
     </div>
   </div>
 </template>
@@ -107,116 +95,45 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onDocumentPoin
 .drives {
   position: relative;
 }
-.drives-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.chev {
-  color: var(--muted-foreground);
-  transition: transform 160ms ease;
-}
-.chev.up {
-  transform: rotate(180deg);
-}
 .menu {
   position: absolute;
-  top: calc(100% + 6px);
+  z-index: 30;
+  top: calc(100% + 4px);
   right: 0;
-  z-index: 40;
-  width: 300px;
-  padding: 6px;
+  width: 310px;
+  padding: 12px 0;
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--radius-panel);
   background: var(--card);
-  box-shadow: 0 12px 32px -8px rgb(0 0 0 / 22%);
-  animation: menu-in 140ms ease-out;
+  box-shadow: var(--shadow-float);
 }
-@keyframes menu-in {
-  from {
-    opacity: 0;
-  }
+.menu h3 {
+  margin: 0 14px 6px;
+  font-size: 0.9375rem;
 }
-.menu-title {
-  margin: 4px 8px 6px;
-  color: var(--muted-foreground);
-  font-size: 0.6875rem;
-  font-weight: 650;
-}
-.menu ul {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-.drive-row {
+.menu label {
   display: flex;
-  width: 100%;
+  min-height: 42px;
   align-items: center;
-  gap: 10px;
-  min-height: 44px;
-  padding: 6px 8px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--foreground);
-  text-align: left;
+  gap: 12px;
+  padding: 4px 14px;
   cursor: pointer;
 }
-.drive-row:hover:not(:disabled) {
-  background: color-mix(in oklab, var(--primary) 10%, transparent);
+.menu label:has(input:enabled):hover {
+  background: var(--surface-soft);
 }
-.drive-row:disabled {
-  cursor: default;
-}
-.drive-row.locked {
-  opacity: 0.85;
-}
-.box {
-  display: grid;
-  width: 16px;
-  height: 16px;
-  flex: none;
-  place-items: center;
-  border: 1.5px solid var(--border);
-  border-radius: 4px;
-  color: var(--primary-foreground);
-}
-.drive-row.on .box {
-  border-color: var(--primary);
-  background: var(--primary);
-}
-.drive-icon {
-  flex: none;
-  color: var(--muted-foreground);
-}
-.drive-copy {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
-}
-.drive-copy strong {
-  overflow: hidden;
+.menu strong {
+  display: block;
   font-size: 0.8125rem;
   font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
-.drive-copy small {
+.menu small,
+.menu p {
   color: var(--muted-foreground);
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
+  line-height: 1.5;
 }
-.always {
-  flex: none;
-  color: var(--muted-foreground);
-  font-size: 0.6875rem;
-}
-.menu-hint {
-  margin: 6px 8px 4px;
-  padding-top: 8px;
-  border-top: 1px solid color-mix(in oklab, var(--border) 70%, transparent);
-  color: var(--muted-foreground);
-  font-size: 0.6875rem;
-  line-height: 1.4;
+.menu p {
+  margin: 8px 14px 0;
 }
 </style>
