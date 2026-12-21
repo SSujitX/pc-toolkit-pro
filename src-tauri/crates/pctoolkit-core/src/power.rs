@@ -4,7 +4,7 @@ use pctoolkit_platform::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::history::{append_history, history_now_ms, HistoryOutcome, HistoryWrite};
+use crate::history::{append_history, history_now_ms, session_length_text, HistoryOutcome, HistoryWrite};
 use crate::shared::CoreResult;
 
 pub use pctoolkit_platform::PowerAction;
@@ -15,13 +15,24 @@ pub struct ScheduleRequest {
     pub seconds: u64,
 }
 
+fn action_text(action: PowerAction) -> &'static str {
+    match action {
+        PowerAction::Shutdown => "Shut down",
+        PowerAction::Restart => "Restarted",
+        PowerAction::Sleep => "Put the PC to sleep",
+        PowerAction::Hibernate => "Hibernated",
+        PowerAction::Lock => "Locked Windows",
+        PowerAction::SignOut => "Signed out",
+    }
+}
+
 pub fn execute_power(action: PowerAction) -> CoreResult<()> {
     let started = history_now_ms();
     execute_power_action(action)?;
     append_history(HistoryWrite {
         category: "power".into(),
         title_key: "history.titles.power".into(),
-        summary: format!("{action:?}"),
+        summary: action_text(action).into(),
         started_at_ms: started,
         finished_at_ms: history_now_ms(),
         outcome: HistoryOutcome::Completed,
@@ -30,7 +41,7 @@ pub fn execute_power(action: PowerAction) -> CoreResult<()> {
         selected_item_count: 1,
         affected_item_count: 1,
         failed_item_count: 0,
-        detail_lines: vec![format!("Power action: {action:?}")],
+        detail_lines: Vec::new(),
         action: format!("{action:?}"),
         detail: None,
     });
@@ -48,7 +59,7 @@ pub fn schedule_shutdown(request: ScheduleRequest) -> CoreResult<()> {
     append_history(HistoryWrite {
         category: "power".into(),
         title_key: "history.titles.scheduleShutdown".into(),
-        summary: format!("Delay {} seconds", request.seconds),
+        summary: format!("Set to shut down after {}", session_length_text(0, request.seconds as i64 * 1000)),
         started_at_ms: started,
         finished_at_ms: history_now_ms(),
         outcome: HistoryOutcome::Completed,
@@ -57,10 +68,7 @@ pub fn schedule_shutdown(request: ScheduleRequest) -> CoreResult<()> {
         selected_item_count: 1,
         affected_item_count: 1,
         failed_item_count: 0,
-        detail_lines: vec![format!(
-            "Scheduled shutdown in {} seconds",
-            request.seconds
-        )],
+        detail_lines: Vec::new(),
         action: format!("schedule_shutdown_{}", request.seconds),
         detail: Some(format!("seconds={}", request.seconds)),
     });
@@ -73,7 +81,7 @@ pub fn cancel_scheduled_shutdown() -> CoreResult<()> {
     append_history(HistoryWrite {
         category: "power".into(),
         title_key: "history.titles.cancelSchedule".into(),
-        summary: "Scheduled shutdown cancelled".into(),
+        summary: "Windows will not shut down by itself".into(),
         started_at_ms: started,
         finished_at_ms: history_now_ms(),
         outcome: HistoryOutcome::Completed,
@@ -82,7 +90,7 @@ pub fn cancel_scheduled_shutdown() -> CoreResult<()> {
         selected_item_count: 1,
         affected_item_count: 1,
         failed_item_count: 0,
-        detail_lines: vec!["Cancelled the pending scheduled shutdown.".into()],
+        detail_lines: Vec::new(),
         action: "cancel_scheduled_shutdown".into(),
         detail: None,
     });
