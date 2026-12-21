@@ -5,11 +5,14 @@
 //! `%LOCALAPPDATA%\PC Toolkit Pro\input-lock.json` (unreadable or invalid → defaults). The lock
 //! state is never persisted: the app always starts unlocked, so a restart is a way back in.
 
-use pctoolkit_platform::input_lock::{InputLockConfig, LockShortcut};
+use pctoolkit_platform::input_lock::{
+    InputLockConfig, LockShortcut, LockStats, UnlockWord, UNLOCK_WORD_MAX_KEYS,
+};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 
+use crate::history::{append_history, history_now_ms, session_length_text, HistoryOutcome, HistoryWrite};
 use crate::shared::{CoreError, CoreResult};
 
 /// A shortcut as the frontend records it. `key` is a `KeyboardEvent.code` value
@@ -36,9 +39,14 @@ pub struct InputLockSettings {
     /// until the user asks for it. Unlocking with the shortcut works either way.
     pub hotkey_enabled: bool,
     pub shortcut: ShortcutSetting,
+    /// Optional word (lower-case letters and digits) that also unlocks when typed while locked.
+    /// Empty = off. Stored as plain text: this is a convenience lock, not a credential.
+    pub unlock_word: String,
     pub block_keyboard: bool,
-    /// Buttons and wheel.
+    /// Every button (left, right, middle, side buttons) and the wheel.
     pub block_mouse_buttons: bool,
+    /// Freeze the pointer as well. Off by default: the pointer keeps moving, so the screen
+    /// visibly stays alive, while clicks and scrolling do nothing.
     pub block_mouse_move: bool,
 }
 
@@ -47,9 +55,10 @@ impl Default for InputLockSettings {
         Self {
             hotkey_enabled: false,
             shortcut: ShortcutSetting::default(),
+            unlock_word: String::new(),
             block_keyboard: true,
             block_mouse_buttons: true,
-            block_mouse_move: true,
+            block_mouse_move: false,
         }
     }
 }
@@ -68,8 +77,45 @@ pub enum ShortcutCheck {
     Reserved,
 }
 
+/// Result of checking an unlock word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UnlockWordCheck {
+    /// Usable, or empty (no unlock word).
+    Ok,
+    TooShort,
+    TooLong,
+    /// Only the letters a–z and digits can be matched key by key on every keyboard layout.
+    UnsupportedCharacter,
+}
+
+/// Shorter words are too easy to hit by accident (a child or a pet on the keyboard).
+pub const UNLOCK_WORD_MIN_CHARS: usize = 4;
+
+/// The form a word is stored and compared in: trimmed, lower case.
+pub fn normalize_unlock_word(word: &str) -> String {
+    word.trim().to_ascii_lowercase()
+}
+
+/// Pure policy for an unlock word, applied to its normalized form.
+pub fn check_unlock_word(word: &str) -> UnlockWordCheck {
+    let word = normalize_unlock_word(word);
+    if word.is_empty() {
+        return UnlockWordCheck::Ok;
+    }
+    if !word.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()) {
+        return UnlockWordCheck::UnsupportedCharacter;
+    }
+    match word.len() {
+        n if n < UNLOCK_WORD_MIN_CHARS => UnlockWordCheck::TooShort,
+        n if n > UNLOCK_WORD_MAX_KEYS => UnlockWordCheck::TooLong,
+        _ => UnlockWordCheck::Ok,
+    }
+}
+
 /// Why settings were rejected (carried as the `InvalidInput` detail; the UI checks before saving).
 const REASON_SHORTCUT: &str = "input lock shortcut";
+const REASON_UNLOCK_WORD: &str = "input lock unlock word";
 const REASON_NOTHING_BLOCKED: &str = "input lock blocks nothing";
 
 fn is_function_key(key: &str) -> bool {
@@ -131,6 +177,12 @@ pub fn validate_settings(settings: &InputLockSettings) -> CoreResult<()> {
     if check_shortcut(&settings.shortcut) != ShortcutCheck::Ok {
         return Err(CoreError::InvalidInput(REASON_SHORTCUT.into()));
     }
+    // Stored words are always normalized, so a different spelling means a hand-edited file.
+    if check_unlock_word(&settings.unlock_word) != UnlockWordCheck::Ok
+        || settings.unlock_word != normalize_unlock_word(&settings.unlock_word)
+    {
+        return Err(CoreError::InvalidInput(REASON_UNLOCK_WORD.into()));
+    }
     if !(settings.block_keyboard || settings.block_mouse_buttons || settings.block_mouse_move) {
         return Err(CoreError::InvalidInput(REASON_NOTHING_BLOCKED.into()));
     }
@@ -142,7 +194,10 @@ pub fn platform_config(settings: &InputLockSettings) -> CoreResult<InputLockConf
     validate_settings(settings)?;
     let vk = shortcut_virtual_key(&settings.shortcut.key)
         .ok_or_else(|| CoreError::InvalidInput(REASON_SHORTCUT.into()))?;
+    // Letters match by their upper-case virtual-key code; digits are their own code.
+    let word_keys: Vec<u32> = settings.unlock_word.bytes().map(|b| u32::from(b.to_ascii_uppercase())).collect();
     Ok(InputLockConfig {
+        unlock_word: UnlockWord::new(&word_keys),
         shortcut: LockShortcut {
             ctrl: settings.shortcut.ctrl,
             alt: settings.shortcut.alt,
@@ -176,7 +231,8 @@ pub fn load_input_lock_settings() -> InputLockSettings {
         .unwrap_or_default()
 }
 
-pub fn save_input_lock_settings(settings: InputLockSettings) -> CoreResult<InputLockSettings> {
+pub fn save_input_lock_settings(mut settings: InputLockSettings) -> CoreResult<InputLockSettings> {
+    settings.unlock_word = normalize_unlock_word(&settings.unlock_word);
     validate_settings(&settings)?;
     let path = settings_path().ok_or_else(|| CoreError::OperationFailed("settings path".into()))?;
     if let Some(parent) = path.parent() {
@@ -185,6 +241,58 @@ pub fn save_input_lock_settings(settings: InputLockSettings) -> CoreResult<Input
     let raw = serde_json::to_string_pretty(&settings).map_err(|e| CoreError::OperationFailed(e.to_string()))?;
     fs::write(path, raw).map_err(|e| CoreError::OperationFailed(e.to_string()))?;
     Ok(settings)
+}
+
+fn lock_session_record(
+    settings: &InputLockSettings,
+    started_at_ms: i64,
+    finished_at_ms: i64,
+    stats: LockStats,
+) -> HistoryWrite {
+    let mut targets = Vec::new();
+    let mut detail_lines = Vec::new();
+    if settings.block_keyboard {
+        targets.push("keyboard");
+        detail_lines.push(format!("Key presses blocked: {}", stats.blocked_keys));
+    }
+    if settings.block_mouse_buttons {
+        targets.push("mouse buttons and wheel");
+        detail_lines.push(format!("Clicks blocked: {}", stats.blocked_clicks));
+        detail_lines.push(format!("Scroll steps blocked: {}", stats.blocked_scrolls));
+    }
+    if settings.block_mouse_move {
+        targets.push("mouse movement");
+    }
+    detail_lines.insert(0, format!("Locked: {}", targets.join(", ")));
+    let blocked = stats
+        .blocked_keys
+        .saturating_add(stats.blocked_clicks)
+        .saturating_add(stats.blocked_scrolls);
+    HistoryWrite {
+        category: "inputLock".into(),
+        title_key: "history.titles.inputLock".into(),
+        summary: format!(
+            "Locked for {}, {blocked} blocked",
+            session_length_text(started_at_ms, finished_at_ms)
+        ),
+        started_at_ms,
+        finished_at_ms,
+        outcome: HistoryOutcome::Completed,
+        planned_bytes: None,
+        result_bytes: None,
+        selected_item_count: 0,
+        affected_item_count: 0,
+        failed_item_count: 0,
+        detail_lines,
+        action: "input_lock_session".into(),
+        detail: None,
+    }
+}
+
+/// Adds one Activity History record for a lock that just ended: what was locked, for how long
+/// and how much input it held back. Counts only; the keys themselves are never recorded.
+pub fn record_lock_session(settings: &InputLockSettings, started_at_ms: i64, stats: LockStats) {
+    append_history(lock_session_record(settings, started_at_ms, history_now_ms(), stats));
 }
 
 #[cfg(test)]
@@ -233,12 +341,13 @@ mod tests {
     }
 
     #[test]
-    fn defaults_are_valid_and_lock_everything() {
+    fn defaults_are_valid_and_leave_only_the_pointer_moving() {
         let settings = InputLockSettings::default();
         assert!(validate_settings(&settings).is_ok());
         assert!(!settings.hotkey_enabled);
         let config = platform_config(&settings).unwrap();
-        assert!(config.block_keyboard && config.block_mouse_buttons && config.block_mouse_move);
+        assert!(config.block_keyboard && config.block_mouse_buttons);
+        assert!(!config.block_mouse_move, "the pointer keeps moving unless the user freezes it");
         assert_eq!(config.shortcut, LockShortcut { ctrl: true, alt: true, shift: true, vk: 0x4C });
     }
 
@@ -265,10 +374,72 @@ mod tests {
     }
 
     #[test]
+    fn unlock_words_are_letters_and_digits_of_a_sensible_length() {
+        assert_eq!(check_unlock_word(""), UnlockWordCheck::Ok);
+        assert_eq!(check_unlock_word("   "), UnlockWordCheck::Ok);
+        assert_eq!(check_unlock_word("yyyy"), UnlockWordCheck::Ok);
+        assert_eq!(check_unlock_word("  Open5ESAME "), UnlockWordCheck::Ok);
+        assert_eq!(check_unlock_word("yyy"), UnlockWordCheck::TooShort);
+        assert_eq!(check_unlock_word(&"a".repeat(UNLOCK_WORD_MAX_KEYS)), UnlockWordCheck::Ok);
+        assert_eq!(check_unlock_word(&"a".repeat(UNLOCK_WORD_MAX_KEYS + 1)), UnlockWordCheck::TooLong);
+        for word in ["two words", "pass-word", "naïve", "abc!", "пароль"] {
+            assert_eq!(check_unlock_word(word), UnlockWordCheck::UnsupportedCharacter, "{word}");
+        }
+        assert_eq!(normalize_unlock_word("  Open5ESAME "), "open5esame");
+    }
+
+    #[test]
+    fn the_unlock_word_reaches_the_platform_as_key_codes() {
+        let settings = InputLockSettings { unlock_word: "ab9".repeat(2), ..InputLockSettings::default() };
+        let config = platform_config(&settings).unwrap();
+        assert_eq!(config.unlock_word, UnlockWord::new(&[0x41, 0x42, 0x39, 0x41, 0x42, 0x39]));
+        assert_eq!(platform_config(&InputLockSettings::default()).unwrap().unlock_word, None);
+    }
+
+    #[test]
+    fn invalid_or_unnormalized_words_are_rejected() {
+        for word in ["abc", "has space", "UPPER"] {
+            let settings = InputLockSettings { unlock_word: word.into(), ..InputLockSettings::default() };
+            assert!(matches!(validate_settings(&settings), Err(CoreError::InvalidInput(_))), "{word}");
+        }
+        assert_eq!(parse_settings(r#"{"unlockWord":"ab"}"#), InputLockSettings::default());
+        assert_eq!(parse_settings(r#"{"unlockWord":"yyyy"}"#).unlock_word, "yyyy");
+    }
+
+    #[test]
     fn partial_files_keep_the_remaining_defaults() {
-        let parsed = parse_settings(r#"{"hotkeyEnabled":true,"blockMouseMove":false}"#);
+        let parsed = parse_settings(r#"{"hotkeyEnabled":true,"blockMouseMove":true}"#);
         assert!(parsed.hotkey_enabled && parsed.block_keyboard && parsed.block_mouse_buttons);
-        assert!(!parsed.block_mouse_move);
+        assert!(parsed.block_mouse_move);
         assert_eq!(parsed.shortcut, ShortcutSetting::default());
+    }
+
+    #[test]
+    fn a_lock_session_is_recorded_with_counts_only() {
+        let stats = LockStats { blocked_keys: 12, blocked_clicks: 3, blocked_scrolls: 5 };
+        let record = lock_session_record(&InputLockSettings::default(), 1_000, 126_000, stats);
+        assert_eq!(record.category, "inputLock");
+        assert_eq!(record.summary, "Locked for 2 min 5 sec, 20 blocked");
+        assert_eq!(
+            record.detail_lines,
+            [
+                "Locked: keyboard, mouse buttons and wheel",
+                "Key presses blocked: 12",
+                "Clicks blocked: 3",
+                "Scroll steps blocked: 5",
+            ]
+        );
+
+        let mouse_only = InputLockSettings {
+            block_keyboard: false,
+            block_mouse_move: true,
+            unlock_word: "yyyy".into(),
+            ..InputLockSettings::default()
+        };
+        let record = lock_session_record(&mouse_only, 0, 9_000, LockStats::default());
+        assert_eq!(record.detail_lines[0], "Locked: mouse buttons and wheel, mouse movement");
+        assert_eq!(record.detail_lines.len(), 3, "no key count for a lock that left the keyboard alone");
+        let text = format!("{} {}", record.summary, record.detail_lines.join(" "));
+        assert!(!text.contains("yyyy"), "the unlock word never reaches history");
     }
 }
