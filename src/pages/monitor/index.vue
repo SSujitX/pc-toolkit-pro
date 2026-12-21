@@ -1,90 +1,35 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, type Component } from 'vue';
+import { computed, onMounted, onUnmounted } from 'vue';
 import { useI18n } from 'vue-i18n';
-import {
-  Activity,
-  AppWindow,
-  ArchiveRestore,
-  BatteryCharging,
-  BrickWall,
-  CalendarClock,
-  ChartLine,
-  CircuitBoard,
-  Cpu,
-  Database,
-  Eraser,
-  FileText,
-  FolderOpen,
-  Gamepad2,
-  Gauge,
-  HardDrive,
-  Info,
-  LayoutDashboard,
-  MemoryStick,
-  Monitor,
-  MonitorCog,
-  Network,
-  NotebookPen,
-  Package,
-  RefreshCw,
-  Rocket,
-  Scissors,
-  ScrollText,
-  Settings,
-  ShieldCheck,
-  Speaker,
-  Terminal,
-  Variable,
-  Volume2,
-  Wrench,
-} from '@lucide/vue';
+import { QUICK_ACTION_ICONS } from '@/components/icons/shell-icons';
 import PtPageShell from '@/components/custom/pt-page-shell.vue';
-import { QUICK_ACTION_GROUPS, type QuickActionId } from '@/lib/models/actions';
-import { formatBytes, formatUptime } from '@/lib/utils/format';
+import { QUICK_ACTION_GROUPS } from '@/lib/models/actions';
+import { formatBytes } from '@/lib/utils/format';
 import { useMonitorStore } from '@/stores/monitor-store';
 
 const { t } = useI18n();
 const store = useMonitorStore();
 const snap = computed(() => store.snapshot);
 
-const ACTION_ICONS: Record<QuickActionId, Component> = {
-  taskManager: AppWindow,
-  deviceManager: CircuitBoard,
-  controlPanel: LayoutDashboard,
-  diskManagement: HardDrive,
-  commandPromptAdmin: Terminal,
-  powerShellAdmin: Terminal,
-  systemInfo: Info,
-  registryEditor: NotebookPen,
-  settings: Settings,
-  services: Wrench,
-  fileExplorer: FolderOpen,
-  networkConnections: Network,
-  snippingTool: Scissors,
-  notepad: FileText,
-  volumeMixer: Volume2,
-  eventViewer: ScrollText,
-  resourceMonitor: Activity,
-  reliabilityMonitor: ChartLine,
-  computerManagement: MonitorCog,
-  taskScheduler: CalendarClock,
-  systemProperties: Cpu,
-  environmentVariables: Variable,
-  directXDiagnostic: Gamepad2,
-  diskCleanup: Eraser,
-  defragmentOptimize: Gauge,
-  systemRestore: ArchiveRestore,
-  memoryDiagnostic: MemoryStick,
-  windowsUpdate: RefreshCw,
-  windowsSecurity: ShieldCheck,
-  startupApps: Rocket,
-  installedApps: Package,
-  storageSettings: Database,
-  powerOptions: BatteryCharging,
-  soundSettings: Speaker,
-  displaySettings: Monitor,
-  firewall: BrickWall,
-};
+interface MeterRow {
+  id: 'cpu' | 'memory' | 'disk' | 'gpu';
+  percent: number | null;
+  detail: string;
+}
+
+const meters = computed<MeterRow[]>(() => {
+  const s = snap.value;
+  const amount = (used: number, total: number) =>
+    t('monitor.usedOf', { used: formatBytes(used), total: formatBytes(total) });
+  return [
+    { id: 'cpu', percent: s?.cpu ?? 0, detail: '' },
+    { id: 'memory', percent: s?.memoryPercent ?? 0, detail: s ? amount(s.memoryUsed, s.memoryTotal) : '' },
+    { id: 'disk', percent: s?.diskPercent ?? 0, detail: s ? amount(s.diskUsed, s.diskTotal) : '' },
+    s?.gpuAvailable
+      ? { id: 'gpu', percent: s.gpuUtilization ?? 0, detail: '' }
+      : { id: 'gpu', percent: null, detail: s ? t('monitor.gpuUnavailable') : '' },
+  ];
+});
 
 // The shell holds the same poll for the titlebar; acquire/release never stops it for others.
 onMounted(() => store.acquirePolling());
@@ -92,194 +37,130 @@ onUnmounted(() => store.releasePolling());
 </script>
 
 <template>
-  <PtPageShell :title="t('monitor.title')" :subtitle="t('monitor.subtitle')">
-    <template #actions>
-      <button type="button" class="pt-btn" :disabled="store.loading" @click="store.refresh()">
-        <RefreshCw :size="16" />
-        {{ t('common.refresh') }}
-      </button>
-    </template>
-
-    <div class="metrics">
-      <div class="card">
-        <div class="card-top">
-          <Cpu :size="18" />
-          <span>{{ t('monitor.cpu') }}</span>
-        </div>
-        <div class="value">{{ (snap?.cpu ?? 0).toFixed(1) }}%</div>
-        <div class="bar"><span :style="{ width: `${snap?.cpu ?? 0}%` }" /></div>
-      </div>
-      <div class="card">
-        <div class="card-top">
-          <HardDrive :size="18" />
-          <span>{{ t('monitor.memory') }}</span>
-        </div>
-        <div class="value">
-          {{ formatBytes(snap?.memoryUsed ?? 0) }} / {{ formatBytes(snap?.memoryTotal ?? 0) }}
-        </div>
-        <div class="bar"><span :style="{ width: `${snap?.memoryPercent ?? 0}%` }" /></div>
-      </div>
-      <div class="card">
-        <div class="card-top">
-          <HardDrive :size="18" />
-          <span>{{ t('monitor.disk') }}</span>
-        </div>
-        <div class="value">
-          {{ formatBytes(snap?.diskUsed ?? 0) }} / {{ formatBytes(snap?.diskTotal ?? 0) }}
-        </div>
-        <div class="bar"><span :style="{ width: `${snap?.diskPercent ?? 0}%` }" /></div>
-      </div>
-      <div class="card">
-        <div class="card-top">
-          <span class="gpu-dot" />
-          <span>{{ t('monitor.gpu') }}</span>
-        </div>
-        <div class="value">
-          <template v-if="snap?.gpuAvailable">{{ (snap?.gpuUtilization ?? 0).toFixed(0) }}%</template>
-          <template v-else>{{ t('monitor.notAvailable') }}</template>
-        </div>
-        <div v-if="snap?.gpuAvailable" class="bar">
-          <span :style="{ width: `${snap?.gpuUtilization ?? 0}%` }" />
-        </div>
-      </div>
-    </div>
-
-    <div class="meta-card">
-      <div><strong>{{ t('monitor.uptime') }}</strong> {{ formatUptime(snap?.uptimeSeconds ?? 0) }}</div>
-      <div><strong>{{ t('monitor.os') }}</strong> {{ snap?.osLabel ?? '—' }}</div>
-    </div>
-
-    <h2 class="section">{{ t('monitor.quickActions') }}</h2>
-    <section v-for="group in QUICK_ACTION_GROUPS" :key="group.id" class="action-group">
-      <h3 class="group-title">{{ t(`monitor.actionGroups.${group.id}`) }}</h3>
-      <div class="actions">
-        <button
-          v-for="id in group.actions"
-          :key="id"
-          type="button"
-          class="action"
-          @click="store.openAction(id)"
-        >
-          <component
-            :is="ACTION_ICONS[id]"
-            class="action-icon"
-            :size="16"
-            :stroke-width="1.9"
-            aria-hidden="true"
-          />
-          <span>{{ t(`actions.${id}`) }}</span>
-        </button>
+  <PtPageShell :title="t('monitor.title')">
+    <section class="meters pt-panel">
+      <div v-for="row in meters" :key="row.id" class="meter">
+        <span class="meter-name">{{ t(`monitor.${row.id}`) }}</span>
+        <template v-if="row.percent !== null">
+          <span
+            class="pt-cells"
+            role="meter"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            :aria-valuenow="Math.round(row.percent)"
+            :aria-label="t(`monitor.${row.id}`)"
+          >
+            <span class="fill" :style="{ '--value': row.percent }" />
+          </span>
+          <strong class="pt-figure">{{ Math.round(row.percent) }}%</strong>
+          <span class="meter-detail">{{ row.detail }}</span>
+        </template>
+        <span v-else class="meter-none">{{ row.detail }}</span>
       </div>
     </section>
+
+    <div class="tools">
+      <section v-for="group in QUICK_ACTION_GROUPS" :key="group.id" :data-group="group.id">
+        <h2 class="pt-section-title">{{ t(`monitor.actionGroups.${group.id}`) }}</h2>
+        <ul>
+          <li v-for="id in group.actions" :key="id">
+            <button type="button" class="tool" @click="store.openAction(id)">
+              <component :is="QUICK_ACTION_ICONS[id]" :size="15" :stroke-width="1.75" aria-hidden="true" />
+              {{ t(`actions.${id}`) }}
+            </button>
+          </li>
+        </ul>
+      </section>
+    </div>
   </PtPageShell>
 </template>
 
 <style scoped>
-.metrics {
+.meters {
+  flex: none;
+  padding: 6px 14px;
+}
+.meter {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-}
-.card,
-.meta-card {
-  border: 1px solid color-mix(in oklab, var(--border) 80%, transparent);
-  border-radius: 16px;
-  background: var(--card);
-  box-shadow: var(--shadow-card);
-  padding: 16px;
-}
-.card-top {
-  display: flex;
+  min-height: 38px;
+  grid-template-columns: 84px minmax(0, 1fr) 52px 170px;
   align-items: center;
-  gap: 8px;
-  color: var(--muted-foreground);
-  font-size: 0.75rem;
-  font-weight: 650;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-.gpu-dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 999px;
-  background: var(--primary);
-}
-.value {
-  margin-top: 10px;
-  font-size: 1.05rem;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-}
-.bar {
-  margin-top: 12px;
-  height: 7px;
-  border-radius: 999px;
-  background: var(--muted);
-  overflow: hidden;
-}
-.bar span {
-  display: block;
-  height: 100%;
-  background: var(--primary);
-}
-.meta-card {
-  display: flex;
-  gap: 24px;
-  flex-wrap: wrap;
-  color: var(--muted-foreground);
+  gap: 14px;
   font-size: 0.8125rem;
 }
-.meta-card strong {
-  color: var(--foreground);
-  margin-right: 6px;
+.meter .pt-cells {
+  height: 14px;
 }
-.section {
-  margin: 4px 0 0;
-  font-size: 1rem;
-  font-weight: 700;
+.meter strong {
+  font-size: 1.0625rem;
+  text-align: right;
 }
-.actions {
+.meter-detail,
+.meter-none {
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+.meter-none {
+  grid-column: 2 / -1;
+}
+/* Windows' own tools read as an index: the first group is long, so it takes two columns. */
+.tools {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
+  grid-template-columns: 2fr 1fr 1fr 1fr;
+  gap: 18px 8px;
+  padding-top: 8px;
 }
-.action {
+.tools h2 {
+  padding: 0 6px 6px;
+}
+.tools ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.tools [data-group='windowsTools'] ul {
+  columns: 2;
+  column-gap: 8px;
+}
+.tool {
   display: flex;
+  width: 100%;
+  min-height: 32px;
   align-items: center;
-  gap: 10px;
-  border: 1px solid color-mix(in oklab, var(--border) 85%, transparent);
-  border-radius: 12px;
-  background: var(--card);
+  gap: 9px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
   color: var(--foreground);
-  padding: 12px 12px;
+  font: inherit;
   font-size: 0.8125rem;
-  font-weight: 600;
   text-align: left;
   cursor: pointer;
-  box-shadow: var(--shadow-card);
 }
-.action-icon {
+.tool svg {
   flex: none;
+  color: var(--muted-foreground);
+}
+.tool:hover {
+  background: color-mix(in oklab, var(--primary) 10%, transparent);
   color: var(--primary);
 }
-.action:hover {
-  background: var(--surface-soft);
+.tool:hover svg {
+  color: var(--primary);
 }
-@media (max-width: 900px) {
-  .metrics,
-  .actions {
-    grid-template-columns: 1fr;
+@media (max-width: 1040px) {
+  .tools {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
-}
-.action-group + .action-group {
-  margin-top: 14px;
-}
-.group-title {
-  margin: 0 0 8px;
-  color: var(--muted-foreground);
-  font-size: 0.6875rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  .tools [data-group='windowsTools'] {
+    grid-column: 1 / -1;
+  }
+  .tools [data-group='windowsTools'] ul {
+    columns: 3;
+  }
+  .meter {
+    grid-template-columns: 70px minmax(0, 1fr) 48px 160px;
+  }
 }
 </style>
