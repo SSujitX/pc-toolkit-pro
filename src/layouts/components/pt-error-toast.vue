@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { CircleAlert, X } from '@lucide/vue';
+import { X } from '@lucide/vue';
 import { useAppStore } from '@/stores/app-store';
 
 const AUTO_DISMISS_MS = 6000;
@@ -38,11 +38,7 @@ function close() {
   <div class="toast-region" role="alert" aria-live="assertive" aria-atomic="true">
     <Transition name="toast">
       <div v-if="app.lastError" :key="app.lastError.id" class="toast">
-        <CircleAlert class="toast-icon" :size="16" :stroke-width="2" aria-hidden="true" />
-        <div class="toast-copy">
-          <strong>{{ t('errors.title') }}</strong>
-          <span>{{ t(`errors.codes.${app.lastError.code}`) }}</span>
-        </div>
+        <p>{{ t(`errors.codes.${app.lastError.code}`) }}</p>
         <button type="button" class="toast-close" :aria-label="t('common.close')" @click="close">
           <X :size="14" :stroke-width="2" />
         </button>
@@ -61,37 +57,24 @@ function close() {
 }
 .toast {
   display: flex;
-  align-items: flex-start;
-  gap: 10px;
   width: min(380px, calc(100vw - 32px));
-  padding: 12px 12px 12px 14px;
-  border: 1px solid color-mix(in oklab, var(--destructive) 35%, var(--border));
-  border-radius: 12px;
-  background: color-mix(in oklab, var(--destructive) 6%, var(--card));
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 10px 12px 14px;
+  border: 1px solid var(--destructive);
+  border-radius: var(--radius-panel);
+  background: var(--card);
   color: var(--foreground);
-  box-shadow: var(--shadow-card), 0 12px 28px -12px color-mix(in oklab, var(--foreground) 30%, transparent);
+  box-shadow: var(--shadow-float);
   pointer-events: auto;
 }
-.toast-icon {
-  flex: none;
-  margin-top: 1px;
-  color: var(--destructive);
-}
-.toast-copy {
-  display: flex;
+.toast p {
   min-width: 0;
   flex: 1;
-  flex-direction: column;
-  gap: 2px;
-}
-.toast-copy strong {
+  margin: 0;
+  padding-top: 2px;
   font-size: 0.8125rem;
-  font-weight: 650;
-}
-.toast-copy span {
-  color: var(--muted-foreground);
-  font-size: 0.75rem;
-  line-height: 1.4;
+  line-height: 1.45;
 }
 .toast-close {
   display: grid;
@@ -100,7 +83,7 @@ function close() {
   flex: none;
   place-items: center;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--radius-tag);
   background: transparent;
   color: var(--muted-foreground);
   cursor: pointer;
