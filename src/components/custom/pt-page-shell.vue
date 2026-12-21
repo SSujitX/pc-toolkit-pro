@@ -4,13 +4,15 @@ withDefaults(
     title: string;
     subtitle?: string;
     contentMode?: 'document' | 'workspace';
+    /** Settings-style pages: header actions and rows share one readable column. */
+    narrow?: boolean;
   }>(),
-  { subtitle: undefined, contentMode: 'document' }
+  { subtitle: undefined, contentMode: 'document', narrow: false }
 );
 </script>
 
 <template>
-  <section class="pt-page-shell" :data-mode="contentMode">
+  <section class="pt-page-shell" :data-mode="contentMode" :data-narrow="narrow || undefined">
     <header class="pt-page-header" data-tauri-drag-region>
       <div class="pt-page-heading" data-tauri-drag-region>
         <h1 data-tauri-drag-region>{{ title }}</h1>
@@ -43,24 +45,23 @@ withDefaults(
   display: grid;
   min-height: var(--layout-page-header-height);
   grid-template-columns: minmax(0, 1fr) auto;
-  align-items: start;
+  align-items: center;
   gap: 16px;
   flex: none;
-  padding-top: 4px;
+  padding-bottom: 12px;
   cursor: default;
 }
 .pt-page-heading h1 {
   margin: 0;
-  font-size: 28px;
-  font-weight: 700;
-  letter-spacing: -0.035em;
-  line-height: 1.15;
+  font-size: 1.625rem;
+  line-height: 1.2;
   user-select: none;
 }
 .pt-page-heading p {
-  margin: 4px 0 0;
+  margin: 2px 0 0;
   color: var(--muted-foreground);
   font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
   user-select: none;
 }
 .pt-page-actions {
@@ -70,7 +71,6 @@ withDefaults(
   align-items: center;
   justify-content: flex-end;
   justify-self: end;
-  padding-top: 4px;
 }
 .pt-page-actions:empty {
   display: none;
@@ -93,6 +93,11 @@ withDefaults(
   gap: 14px;
   overflow: auto;
   padding-bottom: 20px;
+}
+/* Padding instead of a max-width, so the scrollbar stays at the window edge. */
+.pt-page-shell[data-narrow] > .pt-page-header,
+.pt-page-shell[data-narrow] > .pt-page-content {
+  padding-right: max(0px, 100% - 940px);
 }
 .pt-page-content--workspace {
   overflow: hidden;
