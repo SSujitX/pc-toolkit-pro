@@ -28,6 +28,8 @@ const { t } = useI18n();
 const props = defineProps<{
   currentPage: PageId;
   busyPages: PageId[];
+  /** Pages that carry an unread notice dot (Settings while an update is announced). */
+  noticePages: PageId[];
   pinned: boolean;
   peeking: boolean;
 }>();
@@ -57,6 +59,10 @@ const toggleLabel = computed(() =>
 
 function isBusy(page: PageId) {
   return props.busyPages.includes(page);
+}
+
+function hasNotice(page: PageId) {
+  return props.noticePages.includes(page);
 }
 
 function onEnter() {
@@ -150,8 +156,10 @@ function onLeave() {
       >
         <span class="nav-icon">
           <component :is="iconMap[item.icon]" :size="20" :stroke-width="1.9" />
+          <span v-if="hasNotice(item.id)" class="nav-notice" aria-hidden="true" />
         </span>
         <span class="nav-label">{{ t(`navigation.${item.id}`) }}</span>
+        <span v-if="hasNotice(item.id)" class="sr-only">{{ t('updates.navNotice') }}</span>
       </button>
     </div>
   </aside>
@@ -337,6 +345,16 @@ function onLeave() {
   50% {
     opacity: 0.35;
   }
+}
+.nav-notice {
+  position: absolute;
+  top: -1px;
+  right: -2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--primary);
+  box-shadow: 0 0 0 2px var(--sidebar);
 }
 .nav-label {
   max-width: 0;
