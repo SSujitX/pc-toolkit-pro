@@ -389,7 +389,17 @@ where
     append_history(HistoryWrite {
         category: "deepCleaner".into(),
         title_key: "history.titles.deepCleaner".into(),
-        summary: format!("{} rules · {} items · {} bytes", results.len(), files_removed, freed_bytes),
+        summary: format!(
+            "{} selected, {} removed",
+            match results.len() {
+                1 => "1 item".to_string(),
+                n => format!("{n} items"),
+            },
+            match files_removed {
+                1 => "1 file".to_string(),
+                n => format!("{n} files"),
+            }
+        ),
         started_at_ms,
         finished_at_ms: history_now_ms(),
         outcome,
