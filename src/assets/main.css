@@ -1,6 +1,5 @@
 @import 'tailwindcss';
 @import './themes/default.css';
-@import './themes/pctoolkit.css';
 
 @utility scrollbar-hidden {
   scrollbar-width: none;
@@ -41,22 +40,22 @@
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
   --color-success: var(--success);
   --color-warning: var(--warning);
+  --color-reclaim: var(--reclaim);
   --radius-lg: var(--radius);
 }
 
 :root {
-  --layout-sidebar-collapsed-width: 72px;
-  --layout-sidebar-expanded-width: 248px;
-  --layout-sidebar-brand-height: 80px;
-  --layout-sidebar-item-height: 40px;
+  --layout-sidebar-collapsed-width: 68px;
+  --layout-sidebar-expanded-width: 228px;
+  --layout-sidebar-brand-height: 60px;
+  --layout-sidebar-item-height: 38px;
   --layout-page-padding-inline: 28px;
-  --layout-titlebar-height: 56px;
-  --layout-page-header-height: 72px;
+  --layout-titlebar-height: 48px;
+  --layout-page-header-height: 60px;
   --layout-workspace-toolbar-height: 36px;
   --layout-result-row-height: 48px;
   --layout-action-bar-height: 52px;
   --window-controls-width: 138px;
-  --layout-titlebar-chrome-width: 470px;
   --sidebar-width: var(--layout-sidebar-expanded-width);
   --sidebar-transition-duration: 220ms;
   --sidebar-transition-easing: cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -79,16 +78,49 @@ body,
   body {
     background: var(--background);
     color: var(--foreground);
-    font-family: 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif;
+    font-family: var(--font-ui);
     -webkit-font-smoothing: antialiased;
     cursor: default;
     user-select: none;
+  }
+  h1,
+  h2,
+  h3,
+  .pt-figure {
+    font-family: var(--font-display);
+    font-stretch: 87.5%;
+    font-weight: 600;
+  }
+  .pt-figure {
+    font-variant-numeric: tabular-nums;
+  }
+  code,
+  .pt-path {
+    font-family: var(--font-mono);
   }
   input,
   textarea {
     user-select: text;
     cursor: text;
   }
+  input[type='checkbox'],
+  input[type='radio'] {
+    width: 15px;
+    height: 15px;
+    flex: none;
+    margin: 0;
+    accent-color: var(--primary);
+    cursor: pointer;
+  }
+  :where(button, a, [role='button'], input[type='checkbox'], input[type='radio']):focus-visible {
+    outline: 2px solid color-mix(in oklab, var(--primary) 70%, transparent);
+    outline-offset: 2px;
+  }
+}
+/* Global reset layers lose to the browser's checkbox cursor inside a disabled label. */
+label:has(input:disabled),
+label:has(input:disabled) input {
+  cursor: default;
 }
 
 :where(button, [role='button']) {
@@ -101,18 +133,18 @@ body,
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  min-height: 40px;
-  padding: 0 18px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
+  gap: 7px;
+  min-height: 34px;
+  padding: 0 14px;
+  border: 1px solid color-mix(in oklab, var(--border) 82%, var(--foreground));
+  border-radius: var(--radius-control);
   background: var(--card);
   color: var(--foreground);
-  font-size: 0.875rem;
+  font-size: 0.8125rem;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
-  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease,
-    filter 0.12s ease;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 .pt-btn:hover:not(:disabled) {
   background: var(--muted);
@@ -127,18 +159,16 @@ body,
   background: color-mix(in oklab, var(--primary) 86%, black);
   border-color: color-mix(in oklab, var(--primary) 86%, black);
   color: var(--primary-foreground);
-  filter: none;
 }
 .pt-btn-danger {
   background: var(--destructive);
   border-color: var(--destructive);
-  color: var(--destructive-foreground, white);
+  color: var(--destructive-foreground);
 }
 .pt-btn-danger:hover:not(:disabled) {
   background: color-mix(in oklab, var(--destructive) 86%, black);
   border-color: color-mix(in oklab, var(--destructive) 86%, black);
-  color: var(--destructive-foreground, white);
-  filter: none;
+  color: var(--destructive-foreground);
 }
 .pt-btn:disabled {
   opacity: 0.5;
@@ -146,12 +176,482 @@ body,
 }
 .pt-btn-ghost {
   background: transparent;
-  border-color: color-mix(in oklab, var(--border) 80%, transparent);
+  border-color: var(--border);
+}
+.pt-btn-small {
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: 0.75rem;
+}
+
+/* ---------- Shared page pieces ---------- */
+
+/* Flat sheet with one hairline. Pages stack rows in it instead of nesting cards. */
+.pt-panel {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  background: var(--card);
+}
+.pt-section-title {
+  margin: 0;
+  font-size: 0.9375rem;
+  line-height: 1.3;
+}
+.pt-note {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  line-height: 1.5;
+}
+
+/* Setting row: name (and one line of detail when it adds something) left, control right. */
+.pt-row {
+  display: flex;
+  min-height: 46px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 8px 14px;
+}
+.pt-row + .pt-row,
+.pt-panel > .pt-divided + .pt-divided {
+  border-top: 1px solid color-mix(in oklab, var(--border) 75%, transparent);
+}
+.pt-row-copy {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+}
+.pt-row-copy strong {
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+.pt-row-copy small {
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  line-height: 1.45;
+}
+
+/* Settings page: section names in a left column, their rows on the right. */
+.pt-sheet {
+  display: grid;
+  flex: none;
+  grid-template-columns: 148px minmax(0, 1fr);
+  gap: 0 20px;
+}
+.pt-sheet > h2 {
+  margin: 0;
+  padding-top: 13px;
+  font-size: 0.9375rem;
+  line-height: 1.3;
+}
+.pt-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 0;
+  padding: 13px 0 0;
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  list-style: none;
+}
+@media (max-width: 860px) {
+  .pt-sheet {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+  .pt-sheet > h2,
+  .pt-notes {
+    padding-top: 0;
+  }
+}
+
+/* Dialog frame. The panel scrolls inside; title and buttons stay in view. */
+.pt-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+.pt-modal-overlay {
+  position: absolute;
+  inset: 0;
+  background: rgb(0 0 0 / 30%);
+}
+.pt-modal-panel {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  width: min(var(--modal-width, 560px), 100%);
+  max-height: min(760px, 100%);
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  background: var(--card);
+  box-shadow: var(--shadow-float);
+}
+.pt-modal-head {
+  flex: none;
+  padding: 18px 20px 12px;
+}
+.pt-modal-head h2 {
+  margin: 0;
+  font-size: 1.1875rem;
+  line-height: 1.25;
+}
+.pt-modal-head p {
+  margin: 4px 0 0;
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+.pt-modal-body {
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+  padding: 0 20px;
+  font-size: 0.8125rem;
+}
+.pt-modal-foot {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 14px 20px 18px;
+}
+
+/* Short typed values: a word, a number. */
+.pt-input {
+  height: 32px;
+  min-width: 0;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--card);
+  color: var(--foreground);
+  font: inherit;
+  font-size: 0.8125rem;
+  outline: none;
+}
+.pt-input:focus {
+  border-color: var(--primary);
+}
+.pt-input:disabled {
+  opacity: 0.5;
+}
+.pt-input[type='number'] {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.pt-link {
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--primary);
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.pt-link:hover:not(:disabled) {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.pt-link:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.pt-tag {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--radius-tag);
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+.pt-tag[data-tone='primary'] {
+  background: color-mix(in oklab, var(--primary) 12%, transparent);
+  color: var(--primary);
+}
+.pt-tag[data-tone='success'] {
+  background: color-mix(in oklab, var(--success) 14%, transparent);
+  color: var(--success);
+}
+.pt-tag[data-tone='warning'] {
+  background: color-mix(in oklab, var(--reclaim) 22%, transparent);
+  color: var(--reclaim-ink);
+}
+.pt-tag[data-tone='danger'] {
+  background: color-mix(in oklab, var(--destructive) 13%, transparent);
+  color: var(--destructive);
+}
+
+/* Filters read as text with a count; the active one is underlined. */
+.pt-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 18px;
+}
+.pt-filter {
+  display: inline-flex;
+  height: 30px;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.pt-filter:hover {
   color: var(--foreground);
 }
-.pt-btn-ghost:hover:not(:disabled) {
-  background: var(--muted);
+.pt-filter[aria-selected='true'] {
+  border-bottom-color: var(--primary);
   color: var(--foreground);
+  font-weight: 600;
+}
+.pt-filter-count {
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+}
+
+/* Two or three exclusive choices that switch the view in place. */
+.pt-segment {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: calc(var(--radius-control) + 2px);
+  background: color-mix(in oklab, var(--foreground) 8%, transparent);
+}
+.pt-segment > button {
+  display: inline-flex;
+  min-height: 30px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.pt-segment > button:hover:not(:disabled) {
+  color: var(--foreground);
+}
+.pt-segment > button[data-active='true'] {
+  background: var(--card);
+  color: var(--foreground);
+}
+.pt-segment > button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.pt-search-field {
+  display: flex;
+  height: 34px;
+  min-width: 220px;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--card);
+  color: var(--muted-foreground);
+}
+.pt-search-field:focus-within {
+  border-color: var(--primary);
+}
+.pt-search-field input {
+  min-width: 0;
+  flex: 1;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  font-size: 0.8125rem;
+}
+
+/* Bottom bar of a selection: what is selected on the left, the one action on the right. */
+.pt-action-bar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  min-height: var(--layout-action-bar-height);
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+
+.pt-notice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in oklab, var(--primary) 32%, var(--border));
+  border-radius: var(--radius-control);
+  background: color-mix(in oklab, var(--primary) 8%, var(--card));
+  font-size: 0.75rem;
+  line-height: 1.45;
+}
+.pt-notice[data-tone='warning'] {
+  border-color: color-mix(in oklab, var(--reclaim) 45%, var(--border));
+  background: color-mix(in oklab, var(--reclaim) 12%, var(--card));
+}
+.pt-notice[data-tone='success'] {
+  border-color: color-mix(in oklab, var(--success) 38%, var(--border));
+  background: color-mix(in oklab, var(--success) 9%, var(--card));
+}
+.pt-notice[data-tone='danger'] {
+  border-color: color-mix(in oklab, var(--destructive) 38%, var(--border));
+  background: color-mix(in oklab, var(--destructive) 9%, var(--card));
+}
+
+/* ---------- Block map ----------
+   Capacity and progress are drawn as cells, like the old Windows defragmenter. The mask cuts one
+   strip into cells, so the track, the fill and any moving light inside it all become blocks. */
+.pt-cells {
+  --cell: 7px;
+  --cell-gap: 2px;
+  position: relative;
+  display: flex;
+  height: 12px;
+  overflow: hidden;
+  background: var(--cell-empty);
+  -webkit-mask: repeating-linear-gradient(
+    90deg,
+    #000 0 var(--cell),
+    transparent var(--cell) calc(var(--cell) + var(--cell-gap))
+  );
+  mask: repeating-linear-gradient(
+    90deg,
+    #000 0 var(--cell),
+    transparent var(--cell) calc(var(--cell) + var(--cell-gap))
+  );
+  /* End on a whole block, not on a sliver of one. */
+  clip-path: inset(0 mod(100%, var(--cell) + var(--cell-gap)) 0 0);
+}
+.pt-cells > .fill {
+  position: relative;
+  flex: none;
+  overflow: hidden;
+  /* Whole cells only: a block is either filled or not. */
+  width: calc(var(--value, 0) * 1%);
+  width: round(up, calc(var(--value, 0) * 1%), calc(var(--cell) + var(--cell-gap)));
+  background: var(--primary);
+  transition: width 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.pt-cells > .fill[data-tone='reclaim'] {
+  background: var(--reclaim);
+}
+/* Work in progress: light runs through the filled blocks, so a slow step never looks stuck. */
+.pt-cells[data-busy='true'] > .fill::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, color-mix(in oklab, white 62%, transparent), transparent)
+    no-repeat;
+  background-size: 72px 100%;
+  animation: pt-cells-run 1.25s linear infinite;
+}
+/* No percentage to show: a group of blocks keeps crossing the strip. */
+.pt-cells > .sweep {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 34%;
+  background: linear-gradient(90deg, transparent, var(--primary) 45%, var(--primary) 80%, transparent);
+  animation: pt-cells-sweep 1.35s linear infinite;
+}
+@keyframes pt-cells-run {
+  from {
+    background-position: -72px 0;
+  }
+  to {
+    background-position: calc(100% + 72px) 0;
+  }
+}
+@keyframes pt-cells-sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(300%);
+  }
+}
+
+/* Circular, always turning: the one busy indicator of the app. */
+.pt-spinner {
+  display: inline-block;
+  width: var(--spinner-size, 16px);
+  height: var(--spinner-size, 16px);
+  flex: none;
+  border-radius: 50%;
+  background: conic-gradient(from 0deg, transparent 20deg, var(--spinner-color, var(--primary)) 330deg, transparent 331deg);
+  -webkit-mask: radial-gradient(
+    farthest-side,
+    transparent calc(100% - var(--spinner-width, 2px) - 0.5px),
+    #000 calc(100% - var(--spinner-width, 2px))
+  );
+  mask: radial-gradient(
+    farthest-side,
+    transparent calc(100% - var(--spinner-width, 2px) - 0.5px),
+    #000 calc(100% - var(--spinner-width, 2px))
+  );
+  animation: pt-spin 0.8s linear infinite;
+}
+@keyframes pt-spin {
+  to {
+    rotate: 360deg;
+  }
+}
+/* Busy indicators keep moving under reduced motion, only slower: they carry information. */
+@media (prefers-reduced-motion: reduce) {
+  .pt-spinner {
+    animation-duration: 1.8s;
+  }
+  .pt-cells > .fill {
+    transition: none;
+  }
+  .pt-cells[data-busy='true'] > .fill::after {
+    animation-duration: 3s;
+  }
+  .pt-cells > .sweep {
+    animation-duration: 2.8s;
+  }
 }
 
 ::-webkit-scrollbar {
