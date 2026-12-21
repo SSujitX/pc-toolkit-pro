@@ -157,7 +157,7 @@ fn scan_keeps_display_order_and_runs_in_parallel() {
     assert_eq!(last.phase, CarePhase::Complete);
     assert_eq!(last.percent, 100.0);
     assert!(last.categories.iter().all(|c| c.status == CareRunStatus::Done));
-    assert_eq!(last.categories[0].count, 2, "badge counts underlying entries");
+    assert_eq!(last.categories[0].count, 1, "the badge counts rows, not the two entries behind this one");
 }
 
 #[test]
