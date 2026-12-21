@@ -5,6 +5,7 @@ import type {
   InputLockShortcut,
   InputLockState,
   ShortcutCheck,
+  UnlockWordCheck,
 } from '@/lib/models/input-lock';
 import { useAppStore } from './app-store';
 
@@ -68,6 +69,9 @@ export const useInputLockStore = defineStore('inputLock', {
     },
     checkShortcut(shortcut: InputLockShortcut): Promise<ShortcutCheck> {
       return InputLockService.checkShortcut(shortcut);
+    },
+    checkUnlockWord(word: string): Promise<UnlockWordCheck> {
+      return InputLockService.checkUnlockWord(word);
     },
     async lock() {
       if (this.working) return;
