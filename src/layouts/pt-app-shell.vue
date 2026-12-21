@@ -10,6 +10,8 @@ import PtSidebar from './components/pt-sidebar.vue';
 import PtWindowTitlebar from './components/pt-window-titlebar.vue';
 import PtErrorToast from './components/pt-error-toast.vue';
 import PtAboutDialog from './components/pt-about-dialog.vue';
+import PtCommandSearch from './components/pt-command-search.vue';
+import { isDialogOpen } from '@/lib/services/dialog-focus-service';
 import { watchWindowVisibility } from '@/lib/services/window-visibility-service';
 import PtConfirmDialog from '@/components/custom/pt-confirm-dialog.vue';
 import MonitorPage from '@/pages/monitor/index.vue';
@@ -60,7 +62,16 @@ const elevationPromptOpen = computed({
 let stopVisibilityWatch: (() => void) | null = null;
 let unmounted = false;
 
+/** Ctrl+K opens and closes the global search. It never opens over another dialog. */
+function onSearchShortcut(event: KeyboardEvent) {
+  if (!event.ctrlKey || event.altKey || event.shiftKey || event.metaKey || event.code !== 'KeyK') return;
+  event.preventDefault();
+  if (app.searchOpen) app.closeSearch();
+  else if (!isDialogOpen()) app.openSearch();
+}
+
 onMounted(() => {
+  window.addEventListener('keydown', onSearchShortcut);
   // The shell holds both 1s polls for the titlebar; pages acquire/release their own share.
   monitor.acquirePolling();
   // Live titlebar RAM% shares Memory Cleaner physical stats (Task Manager / WMC).
@@ -94,6 +105,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   unmounted = true;
+  window.removeEventListener('keydown', onSearchShortcut);
   stopVisibilityWatch?.();
   monitor.releasePolling();
   memory.releaseStatsPolling();
@@ -134,6 +146,7 @@ watch(
         :pinned="app.sidebarPinned"
         :peeking="app.sidebarPeeking"
         @navigate="app.navigate"
+        @search="app.openSearch()"
         @toggle-pin="app.toggleSidebarPin"
         @peek="app.setSidebarPeek"
       />
@@ -155,6 +168,8 @@ watch(
     />
 
     <PtAboutDialog v-if="updates.dialogOpen" />
+
+    <PtCommandSearch v-if="app.searchOpen" />
 
     <PtErrorToast />
   </div>
