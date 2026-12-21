@@ -1,18 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import {
-  Bot,
-  Boxes,
-  FolderGit2,
-  FolderOpen,
-  Globe,
-  Layers,
-  Package,
-  Paintbrush,
-  Sparkles,
-} from '@lucide/vue';
-import type { Component } from 'vue';
+import { Layers } from '@lucide/vue';
+import PtEmptyState from '@/components/custom/pt-empty-state.vue';
 import PtPageShell from '@/components/custom/pt-page-shell.vue';
 import PtOperationWorkspace from '@/components/custom/pt-operation-workspace.vue';
 import PtSoftSelect from '@/components/custom/pt-soft-select.vue';
@@ -41,14 +31,15 @@ const nowMs = ref(Date.now());
 const activeGroup = ref<DeepCleanupGroup>('system');
 let elapsedTimer: number | null = null;
 
-const groupIcons: Record<DeepCleanupGroup, Component> = {
-  system: Layers,
-  application: Package,
-  browser: Globe,
-  development: Boxes,
-  projects: FolderGit2,
-  ai: Bot,
-};
+/** Listed before the first scan, so it is clear what the scan looks at. */
+const COVERED_GROUPS: readonly DeepCleanupGroup[] = [
+  'system',
+  'application',
+  'browser',
+  'development',
+  'projects',
+  'ai',
+];
 
 const isBusy = computed(() => store.loading);
 const showResults = computed(
@@ -66,7 +57,6 @@ const groupNav = computed(() =>
     label: t(`deepCleaner.groups.${group}`),
     count: groupCount(store.rules, group),
     bytes: groupBytes(store.rules, group),
-    icon: groupIcons[group],
   })).filter((g) => g.count > 0)
 );
 
@@ -97,17 +87,12 @@ const progressPct = computed(() => {
     const total = Math.max(1, selectedCount.value);
     return Math.min(100, Math.round((p.itemsScanned / total) * 100));
   }
-  return 4;
+  return 0;
 });
 
 const isCleaning = computed(() => store.progress?.phase === 'executing');
-const statusLabel = computed(() =>
-  isCleaning.value ? t('deepCleaner.cleaning') : t('deepCleaner.analyzing')
-);
 const statusTitle = computed(() =>
-  isCleaning.value
-    ? t('deepCleaner.cleaningTitle')
-    : t('deepCleaner.analyzingTitle')
+  isCleaning.value ? t('deepCleaner.cleaningTitle') : t('deepCleaner.analyzingTitle')
 );
 const sourceValue = computed(() => {
   const path = store.progress?.currentPath;
@@ -123,19 +108,19 @@ const stats = computed(() => {
     return [
       { label: t('deepCleaner.selected'), value: String(selectedCount.value) },
       { label: t('deepCleaner.estimated'), value: formatBytes(selectedBytes.value) },
-      { label: t('deepCleaner.elapsed'), value: t('common.elapsedSeconds', { count: elapsedSec.value }) },
+      { label: t('common.elapsed'), value: t('common.elapsedSeconds', { count: elapsedSec.value }) },
     ];
   }
   return [
     {
       label: t('deepCleaner.filesChecked'),
-      value: String(store.progress?.itemsScanned ?? 0),
+      value: (store.progress?.itemsScanned ?? 0).toLocaleString(),
     },
     {
       label: t('deepCleaner.dataScanned'),
       value: formatBytes(store.progress?.bytesScanned ?? 0),
     },
-    { label: t('deepCleaner.elapsed'), value: t('common.elapsedSeconds', { count: elapsedSec.value }) },
+    { label: t('common.elapsed'), value: t('common.elapsedSeconds', { count: elapsedSec.value }) },
   ];
 });
 
@@ -193,8 +178,18 @@ function onSelectionMode(mode: string | number) {
   store.applySelectionMode(String(mode) as DeepCleanupSelectionMode);
 }
 
-function riskLabel(risk: string) {
-  return risk === 'safe' ? t('deepCleaner.riskLow') : t('deepCleaner.riskMedium');
+/** Projects and AI models are all "your call", so the tag would sit on every row there. */
+function needsReview(rule: DeepCleanupRule): boolean {
+  return rule.risk !== 'safe' && rule.group !== 'projects' && rule.group !== 'ai';
+}
+
+const activeSelectedBytes = computed(() =>
+  activeRules.value.filter((r) => r.selected).reduce((n, r) => n + r.bytes, 0)
+);
+
+/** Share of everything found, for the strip under each group name. */
+function groupShare(bytes: number): number {
+  return foundBytes.value > 0 ? (bytes / foundBytes.value) * 100 : 0;
 }
 
 /** Display name of the first running related app (`chrome.exe` → `chrome`). */
@@ -211,17 +206,19 @@ function execLabel(item: DeepCleanupRuleExecResult): string {
   const status = t(`deepCleaner.execStatus.${item.status}`);
   if (!item.reason) return status;
   if (item.reason === 'itemsBusy') {
-    return `${status} · ${t('deepCleaner.execReason.itemsBusy', { count: item.busyCount })}`;
+    return `${status}, ${t('deepCleaner.execReason.itemsBusy', { count: item.busyCount })}`;
   }
   if (item.reason === 'itemsFailed') {
-    return `${status} · ${t('deepCleaner.execReason.itemsFailed', { count: item.failedCount })}`;
+    return `${status}, ${t('deepCleaner.execReason.itemsFailed', { count: item.failedCount })}`;
   }
-  return `${status} · ${t(execReasonKey(item.reason))}`;
+  return `${status}: ${t(execReasonKey(item.reason))}`;
 }
 
 /** Item-level rows (projects, AI models, toolchains) get a second line. */
-function hasItemFacts(rule: DeepCleanupRule): boolean {
-  return Boolean(rule.displayName || rule.artifacts?.length || rule.tags?.length);
+function rowNote(rule: DeepCleanupRule): string {
+  if (!rule.displayName && !rule.artifacts?.length && !rule.tags?.length) return reasonHint(rule);
+  const tags = (rule.tags ?? []).map((tag) => t(tagLabelKey(rule, tag)));
+  return [tags.join(', '), ruleDetail(rule, t), modifiedLabel(rule)].filter(Boolean).join(', ');
 }
 
 function modifiedLabel(rule: DeepCleanupRule): string {
@@ -244,201 +241,143 @@ function reasonHint(rule: DeepCleanupRule): string {
 </script>
 
 <template>
-  <PtPageShell
-    :title="t('deepCleaner.title')"
-    :subtitle="t('deepCleaner.subtitle')"
-    content-mode="workspace"
-  >
-    <template #actions>
+  <PtPageShell :title="t('deepCleaner.title')" content-mode="workspace">
+    <template v-if="!isBusy" #actions>
       <PtDeepCleanupDrives
-        v-if="!isBusy && store.drives.length > 1"
+        v-if="store.drives.length > 1"
         :drives="store.drives"
         @toggle="store.setDriveSelected"
       />
       <button
-        v-if="showResults"
         type="button"
         class="pt-btn"
-        :disabled="isBusy"
+        :class="{ 'pt-btn-primary': !showResults }"
         @click="store.scan()"
       >
-        {{ t('deepCleaner.scanAgain') }}
-      </button>
-      <button
-        v-else-if="!isBusy"
-        type="button"
-        class="pt-btn pt-btn-primary"
-        @click="store.scan()"
-      >
-        {{ t('deepCleaner.startScan') }}
+        {{ showResults ? t('deepCleaner.scanAgain') : t('deepCleaner.startScan') }}
       </button>
     </template>
 
     <PtOperationWorkspace
       v-if="isBusy"
-      :status="statusLabel"
+      :status="statusTitle"
       :title="statusTitle"
-      :source-label="t('deepCleaner.scanning')"
       :source-value="sourceValue"
-      :source-icon="FolderOpen"
       :progress="progressPct"
       :stats="stats"
       :hint="isCleaning ? t('deepCleaner.cleanHint') : t('deepCleaner.scanHint')"
-      :icon="Paintbrush"
+      :icon="Layers"
       :cancel-label="t('common.cancel')"
       @cancel="store.cancel()"
     />
 
     <div v-else-if="showResults && foundCount > 0" class="results">
+      <PtDeepCleanupResult
+        v-if="store.result"
+        :result="store.result"
+        :rules="store.rules"
+        @dismiss="store.dismissResult()"
+      />
+
       <header class="summary">
-        <div class="summary-copy">
-          <strong>{{ t('deepCleaner.summaryCount', { count: foundCount }, foundCount) }}</strong>
-          <span class="summary-space">
-            {{ t('deepCleaner.summarySpace') }}
-            <em>{{ formatBytes(foundBytes) }}</em>
-          </span>
-        </div>
+        <h2>
+          {{ t('deepCleaner.summary', { size: formatBytes(foundBytes) }) }}
+          <small>{{ t('deepCleaner.summaryCount', { count: foundCount }, foundCount) }}</small>
+        </h2>
         <label class="mode">
-          <Sparkles :size="14" :stroke-width="2" aria-hidden="true" />
-          <span class="mode-label">{{ t('deepCleaner.selectionLabel') }}</span>
+          <span>{{ t('deepCleaner.selectionLabel') }}</span>
           <PtSoftSelect
+            class="mode-select"
             :model-value="store.selectionMode"
             :options="selectionOptions"
+            :aria-label="t('deepCleaner.selectionLabel')"
             @update:model-value="onSelectionMode"
           />
         </label>
       </header>
 
       <div class="browser">
-        <aside class="nav">
+        <nav class="groups" :aria-label="t('deepCleaner.groupsLabel')">
           <button
             v-for="group in groupNav"
             :key="group.id"
             type="button"
-            class="nav-item"
-            :class="{ active: activeGroup === group.id }"
+            :aria-current="activeGroup === group.id ? 'true' : undefined"
             @click="activeGroup = group.id"
           >
-            <span class="nav-icon" aria-hidden="true">
-              <component :is="group.icon" :size="16" :stroke-width="1.75" />
+            <span>{{ group.label }}</span>
+            <strong class="pt-figure">{{ formatBytes(group.bytes) }}</strong>
+            <span class="pt-cells" aria-hidden="true">
+              <span class="fill" data-tone="reclaim" :style="{ '--value': groupShare(group.bytes) }" />
             </span>
-            <span class="nav-copy">
-              <strong>{{ group.label }}</strong>
-              <small>
-                {{ formatBytes(group.bytes) }} ·
-                {{ t('deepCleaner.categoryItems', { count: group.count }, group.count) }}
-              </small>
-            </span>
-            <em>{{ formatBytes(group.bytes) }}</em>
           </button>
-        </aside>
+        </nav>
 
-        <section class="detail">
-          <header class="detail-head">
-            <div>
-              <h2>{{ activeGroupMeta?.label }}</h2>
-              <p>
-                {{ t('deepCleaner.selectedOf', {
-                  selected: formatBytes(
-                    activeRules.filter((r) => r.selected).reduce((n, r) => n + r.bytes, 0)
-                  ),
-                  total: formatBytes(activeGroupMeta?.bytes ?? 0),
-                }) }}
-              </p>
-            </div>
-            <button type="button" class="text-btn" @click="toggleGroupSelectAll">
+        <section class="detail pt-panel">
+          <header>
+            <h3>{{ activeGroupMeta?.label }}</h3>
+            <span>
+              {{ t('deepCleaner.selectedOf', {
+                selected: formatBytes(activeSelectedBytes),
+                total: formatBytes(activeGroupMeta?.bytes ?? 0),
+              }) }}
+            </span>
+            <button type="button" class="pt-link" @click="toggleGroupSelectAll">
               {{ groupAllSelected ? t('deepCleaner.deselectAll') : t('deepCleaner.selectAll') }}
             </button>
           </header>
-          <p v-if="activeGroupLimited" class="group-notice">
+          <p v-if="activeGroupLimited" class="pt-notice" data-tone="warning">
             {{ t('deepCleaner.projects.limitedNotice') }}
           </p>
 
-          <ul class="rule-list">
-            <li v-for="rule in activeRules" :key="rule.id" class="rule-row">
-              <label class="rule-check">
+          <ul>
+            <li v-for="rule in activeRules" :key="rule.id">
+              <label>
                 <input
                   type="checkbox"
                   :checked="rule.selected"
                   @change="store.setRuleSelected(rule.id, !rule.selected)"
                 />
-                <span class="rule-icon" aria-hidden="true">
-                  <component
-                    :is="groupIcons[rule.group]"
-                    :size="15"
-                    :stroke-width="1.75"
-                  />
-                </span>
-                <span class="rule-body">
                 <span class="rule-copy">
-                  <strong :title="rule.pathHint">{{ ruleTitle(rule, t) }}</strong>
-                  <span
-                    v-if="rule.active"
-                    class="badge badge-admin"
-                    :title="t('deepCleaner.projects.activeHint')"
-                  >{{ t('deepCleaner.projects.active') }}</span>
-                  <span v-if="rule.risk === 'safe'" class="badge">{{ riskLabel(rule.risk) }}</span>
-                  <span
-                    v-if="rule.needsAdmin"
-                    class="badge badge-admin"
-                    :title="t('deepCleaner.adminRequiredHint')"
-                  >{{ t('deepCleaner.status.needsAdmin') }}</span>
-                  <span
-                    v-else-if="rule.requiresElevation"
-                    class="badge badge-muted"
-                    :title="t('deepCleaner.adminRequiredHint')"
-                  >{{ t('deepCleaner.adminRequired') }}</span>
-                  <span
-                    v-if="rule.status === 'requiresClose'"
-                    class="badge badge-admin"
-                    :title="t('deepCleaner.status.closeAppHint', { app: appLabel(rule) })"
-                  >{{ t('deepCleaner.status.closeApp', { app: appLabel(rule) }) }}</span>
-                  <span
-                    v-if="rule.limited"
-                    class="badge badge-muted"
-                    :title="t('deepCleaner.status.limitedHint')"
-                  >{{ t('deepCleaner.status.limited') }}</span>
+                  <span class="rule-name">
+                    <strong :title="rule.pathHint">{{ ruleTitle(rule, t) }}</strong>
+                    <span v-if="needsReview(rule)" class="pt-tag" data-tone="warning" :title="t('deepCleaner.reviewHint')">
+                      {{ t('deepCleaner.review') }}
+                    </span>
+                    <span
+                      v-if="rule.active"
+                      class="pt-tag"
+                      data-tone="warning"
+                      :title="t('deepCleaner.projects.activeHint')"
+                    >{{ t('deepCleaner.projects.active') }}</span>
+                    <span v-if="rule.needsAdmin" class="pt-tag" :title="t('deepCleaner.adminRequiredHint')">
+                      {{ t('deepCleaner.status.needsAdmin') }}
+                    </span>
+                    <span
+                      v-if="rule.status === 'requiresClose'"
+                      class="pt-tag"
+                      data-tone="primary"
+                      :title="t('deepCleaner.status.closeAppHint', { app: appLabel(rule) })"
+                    >{{ t('deepCleaner.status.closeApp', { app: appLabel(rule) }) }}</span>
+                  </span>
+                  <small v-if="execResult(rule)" class="outcome" :data-status="execResult(rule)?.status">
+                    {{ execLabel(execResult(rule)!) }}
+                  </small>
+                  <small v-else-if="rowNote(rule)">{{ rowNote(rule) }}</small>
                 </span>
-                <span v-if="hasItemFacts(rule)" class="rule-sub">
-                  <span
-                    v-for="tag in rule.tags ?? []"
-                    :key="tag"
-                    class="chip"
-                  >{{ t(tagLabelKey(rule, tag)) }}</span>
-                  <span class="rule-sub-text">{{ ruleDetail(rule, t) }}</span>
-                  <span v-if="modifiedLabel(rule)" class="rule-sub-text">· {{ modifiedLabel(rule) }}</span>
-                </span>
-                <span v-else-if="reasonHint(rule)" class="rule-sub">
-                  <span class="rule-sub-text">{{ reasonHint(rule) }}</span>
-                </span>
-                </span>
+                <strong class="size" :title="rule.limited ? t('deepCleaner.status.limitedHint') : reasonHint(rule) || undefined">
+                  {{ rule.limited ? t('deepCleaner.status.atLeast', { size: sizeLabel(rule) }) : sizeLabel(rule) }}
+                </strong>
               </label>
-              <div class="rule-meta">
-                <strong :title="reasonHint(rule) || undefined">{{ sizeLabel(rule) }}</strong>
-                <small
-                  v-if="execResult(rule)"
-                  class="exec-label"
-                  :class="execResult(rule)?.status"
-                >{{ execLabel(execResult(rule)!) }}</small>
-                <small v-else>{{
-                  rule.selected ? t('deepCleaner.selectedLabel') : t('deepCleaner.cleanableLabel')
-                }}</small>
-              </div>
             </li>
           </ul>
         </section>
       </div>
 
-      <footer class="action-bar">
-        <div class="action-copy">
-          <strong>
-            {{ t('deepCleaner.footerSelected', { count: selectedCount }, selectedCount) }}
-          </strong>
-          <span>
-            {{ t('deepCleaner.footerEstimate') }}
-            <em>{{ formatBytes(selectedBytes) }}</em>
-          </span>
-        </div>
+      <footer class="pt-action-bar">
+        <span>
+          {{ t('deepCleaner.footerSelected', { count: selectedCount, size: formatBytes(selectedBytes) }, selectedCount) }}
+        </span>
         <button
           type="button"
           class="pt-btn pt-btn-primary"
@@ -448,33 +387,23 @@ function reasonHint(rule: DeepCleanupRule): string {
           {{ t('deepCleaner.clean') }}
         </button>
       </footer>
-
-      <PtDeepCleanupResult
-        v-if="store.result"
-        :result="store.result"
-        :rules="store.rules"
-        @dismiss="store.dismissResult()"
-      />
     </div>
 
-    <div v-else-if="showResults && foundCount === 0" class="empty">
-      <p>{{ t('deepCleaner.emptyClean') }}</p>
-      <button type="button" class="pt-btn pt-btn-primary" @click="store.scan()">
-        {{ t('deepCleaner.scanAgain') }}
-      </button>
-    </div>
+    <PtEmptyState
+      v-else-if="showResults"
+      class="empty"
+      :title="t('deepCleaner.emptyClean')"
+      :description="t('deepCleaner.emptyCleanBody')"
+    />
 
-    <div v-else class="hero">
-      <div class="hero-card">
-        <span class="hero-icon" aria-hidden="true">
-          <Layers :size="22" :stroke-width="1.75" />
-        </span>
-        <h2>{{ t('deepCleaner.findTitle') }}</h2>
-        <p>{{ t('deepCleaner.findBody') }}</p>
-        <button type="button" class="pt-btn pt-btn-primary" @click="store.scan()">
-          {{ t('deepCleaner.startScan') }}
-        </button>
-      </div>
+    <div v-else class="covers">
+      <p>{{ t('deepCleaner.intro') }}</p>
+      <dl class="pt-panel">
+        <div v-for="group in COVERED_GROUPS" :key="group" class="pt-divided">
+          <dt>{{ t(`deepCleaner.groups.${group}`) }}</dt>
+          <dd>{{ t(`deepCleaner.covers.${group}`) }}</dd>
+        </div>
+      </dl>
     </div>
 
     <PtDeepCleanupConfirm
@@ -487,363 +416,223 @@ function reasonHint(rule: DeepCleanupRule): string {
 </template>
 
 <style scoped>
-.hero {
-  display: grid;
-  flex: 1;
-  width: 100%;
-  min-height: 0;
-  place-items: center;
-  place-content: center;
-  padding: 24px;
-}
-.hero-card {
-  width: min(440px, 100%);
-  text-align: center;
-  border: 1px solid color-mix(in oklab, var(--border) 75%, transparent);
-  border-radius: 16px;
-  background: var(--card);
-  box-shadow: var(--shadow-card);
-  padding: 28px 24px;
-}
-.hero-icon {
-  display: grid;
-  width: 48px;
-  height: 48px;
-  margin: 0 auto 14px;
-  place-items: center;
-  border-radius: 14px;
-  background: color-mix(in oklab, var(--primary) 12%, transparent);
-  color: var(--primary);
-}
-.hero-card h2 {
-  margin: 0;
-  font-size: 1.125rem;
-  font-weight: 700;
-}
-.hero-card p {
-  margin: 8px 0 18px;
-  color: var(--muted-foreground);
-  font-size: 0.8125rem;
-  line-height: 1.45;
-}
 .results {
   display: flex;
-  flex: 1;
   min-height: 0;
+  flex: 1;
   flex-direction: column;
   gap: 12px;
+  padding-bottom: 14px;
 }
 .summary {
   display: flex;
+  flex: none;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 4px 2px;
+  gap: 8px 20px;
 }
-.summary-copy {
+.summary h2 {
+  margin: 0;
+  font-size: 1.5rem;
+  line-height: 1.2;
+}
+.summary small {
+  margin-left: 6px;
+  color: var(--muted-foreground);
+  font-family: var(--font-ui);
+  font-size: 0.8125rem;
+  font-stretch: 100%;
+  font-weight: 400;
+}
+.mode {
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
+  align-items: center;
   gap: 10px;
-  min-width: 0;
-}
-.summary strong {
-  font-size: 0.9375rem;
-}
-.summary-space {
   color: var(--muted-foreground);
   font-size: 0.8125rem;
 }
-.summary em {
-  font-style: normal;
-  font-weight: 700;
-  color: var(--primary);
-  font-size: 1.125rem;
-}
-.mode-label {
-  color: var(--muted-foreground);
-  font-size: 0.75rem;
-  font-weight: 600;
+.mode-select {
+  width: 168px;
 }
 .browser {
   display: grid;
-  flex: 1;
   min-height: 0;
-  grid-template-columns: 240px minmax(0, 1fr);
-  gap: 0;
-  border: 1px solid color-mix(in oklab, var(--border) 75%, transparent);
-  border-radius: 14px;
-  background: var(--card);
-  overflow: hidden;
+  flex: 1;
+  grid-template-columns: 224px minmax(0, 1fr);
+  gap: 16px;
 }
-.nav {
+.groups {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 10px;
-  border-right: 1px solid color-mix(in oklab, var(--border) 70%, transparent);
-  background: var(--surface-soft);
+  gap: 2px;
   overflow: auto;
 }
-.nav-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  padding: 10px;
-  border: 1px solid transparent;
-  border-radius: 12px;
+.groups button {
+  display: grid;
+  flex: none;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 6px 10px;
+  padding: 9px 12px 11px;
+  border: 0;
+  border-radius: var(--radius-control);
   background: transparent;
-  color: var(--foreground);
+  color: inherit;
+  font-size: 0.8125rem;
   text-align: left;
   cursor: pointer;
 }
-.nav-item:hover {
-  background: color-mix(in oklab, var(--muted) 55%, transparent);
+.groups button:hover {
+  background: var(--muted);
 }
-.nav-item.active {
-  border-color: color-mix(in oklab, var(--primary) 35%, var(--border));
-  background: color-mix(in oklab, var(--primary) 10%, var(--card));
+.groups button[aria-current='true'] {
+  background: color-mix(in oklab, var(--primary) 11%, transparent);
 }
-.nav-icon {
-  display: grid;
-  width: 30px;
-  height: 30px;
-  flex: none;
-  place-items: center;
-  border-radius: 9px;
-  background: color-mix(in oklab, var(--primary) 12%, transparent);
-  color: var(--primary);
+.groups button[aria-current='true'] > span:first-child {
+  font-weight: 600;
 }
-.nav-copy {
-  min-width: 0;
-  flex: 1;
+.groups strong {
+  font-size: 0.9375rem;
 }
-.nav-copy strong {
-  display: block;
-  font-size: 0.8125rem;
-}
-.nav-copy small {
-  display: block;
-  margin-top: 2px;
-  color: var(--muted-foreground);
-  font-size: 0.6875rem;
-}
-.nav-item > em {
-  font-style: normal;
-  font-size: 0.75rem;
-  font-weight: 650;
-  color: var(--muted-foreground);
+.groups .pt-cells {
+  --cell: 5px;
+  height: 6px;
+  grid-column: 1 / -1;
 }
 .detail {
   display: flex;
-  min-width: 0;
+  min-height: 0;
   flex-direction: column;
-  overflow: auto;
+  overflow: hidden;
 }
-.detail-head {
+.detail header {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
+  min-height: 42px;
+  flex: none;
+  align-items: center;
   gap: 12px;
-  padding: 14px 16px 10px;
-  border-bottom: 1px solid color-mix(in oklab, var(--border) 65%, transparent);
+  padding: 0 14px;
+  border-bottom: 1px solid var(--border);
 }
-.detail-head h2 {
+.detail h3 {
   margin: 0;
   font-size: 0.9375rem;
 }
-.detail-head p {
-  margin: 4px 0 0;
+.detail header span {
+  flex: 1;
   color: var(--muted-foreground);
   font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
 }
-.text-btn {
-  border: 0;
-  background: transparent;
-  color: var(--primary);
-  font-size: 0.75rem;
-  font-weight: 650;
-  cursor: pointer;
+.detail .pt-notice {
+  flex: none;
+  border-radius: 0;
 }
-.rule-list {
-  list-style: none;
-  margin: 0;
-  padding: 6px 8px 14px;
-}
-.rule-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 48px;
-  padding: 8px 10px;
-  border-radius: 12px;
-}
-.rule-row:hover {
-  background: color-mix(in oklab, var(--muted) 40%, transparent);
-}
-.rule-check {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
+.detail ul {
+  min-height: 0;
   flex: 1;
+  margin: 0;
+  padding: 4px 0;
+  overflow: auto;
+  list-style: none;
+}
+.detail label {
+  display: flex;
+  min-height: 44px;
+  align-items: center;
+  gap: 12px;
+  padding: 5px 14px;
   cursor: pointer;
 }
-.rule-check input {
-  flex: none;
-}
-.rule-icon {
-  display: grid;
-  width: 28px;
-  height: 28px;
-  flex: none;
-  place-items: center;
-  border-radius: 8px;
-  background: color-mix(in oklab, var(--primary) 10%, transparent);
-  color: var(--primary);
-}
-.rule-body {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 3px;
+.detail label:hover {
+  background: var(--surface-soft);
 }
 .rule-copy {
-  display: flex;
-  align-items: center;
-  gap: 8px;
   min-width: 0;
+  flex: 1;
 }
-.rule-copy strong {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.rule-sub {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  color: var(--muted-foreground);
-  font-size: 0.6875rem;
-}
-.rule-sub-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.chip {
-  display: inline-flex;
-  flex: none;
-  padding: 1px 6px;
-  border: 1px solid color-mix(in oklab, var(--border) 80%, transparent);
-  border-radius: 999px;
-  background: color-mix(in oklab, var(--muted) 55%, transparent);
-  color: var(--foreground);
-  font-size: 0.625rem;
-  font-weight: 600;
-}
-.group-notice {
-  margin: 0 10px 6px;
-  padding: 6px 10px;
-  border-radius: 10px;
-  background: color-mix(in oklab, var(--muted) 60%, transparent);
-  color: var(--muted-foreground);
-  font-size: 0.75rem;
-}
-.rule-copy strong {
-  font-size: 0.8125rem;
-  font-weight: 600;
-}
-.badge {
-  display: inline-flex;
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: color-mix(in oklab, var(--success, #22c55e) 16%, transparent);
-  color: color-mix(in oklab, var(--success, #15803d) 80%, var(--foreground));
-  font-size: 0.625rem;
-  font-weight: 700;
-}
-.badge-admin {
-  background: color-mix(in oklab, var(--warning, #d97706) 18%, transparent);
-  color: color-mix(in oklab, var(--warning, #b45309) 85%, var(--foreground));
-}
-.rule-meta {
-  text-align: right;
-}
-.rule-meta strong {
-  display: block;
-  font-size: 0.8125rem;
-}
-.rule-meta small {
-  color: var(--muted-foreground);
-  font-size: 0.625rem;
-}
-.action-bar {
+.rule-name {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px 14px;
-  border: 1px solid color-mix(in oklab, var(--border) 75%, transparent);
-  border-radius: 14px;
-  background: var(--card);
-  box-shadow: var(--shadow-card);
+  gap: 4px 8px;
 }
-.action-copy strong {
-  display: block;
+.rule-name strong {
   font-size: 0.8125rem;
+  font-weight: 600;
 }
-.action-copy span {
+.rule-copy small {
+  display: block;
   color: var(--muted-foreground);
   font-size: 0.75rem;
+  line-height: 1.45;
 }
-.action-copy em {
-  font-style: normal;
-  font-weight: 700;
-  color: var(--foreground);
+.rule-copy .outcome {
+  color: var(--reclaim-ink);
 }
-.mode {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--muted-foreground);
-  min-width: 220px;
+.rule-copy .outcome[data-status='completed'] {
+  color: var(--success);
 }
-.badge-muted {
-  background: color-mix(in oklab, var(--muted) 80%, transparent);
-  color: var(--muted-foreground);
+.rule-copy .outcome[data-status='failed'] {
+  color: var(--destructive);
 }
-.exec-label {
-  color: color-mix(in oklab, var(--warning, #b45309) 85%, var(--foreground));
+.size {
+  flex: none;
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
 }
-.exec-label.completed {
-  color: color-mix(in oklab, var(--success, #15803d) 80%, var(--foreground));
-}
-.exec-label.failed {
-  color: var(--destructive, #dc2626);
+.pt-action-bar span {
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
 }
 .empty {
-  display: grid;
   flex: 1;
-  width: 100%;
-  min-height: 0;
-  place-items: center;
-  place-content: center;
-  gap: 14px;
-  color: var(--muted-foreground);
 }
-@media (max-width: 960px) {
+.covers {
+  overflow: auto;
+  padding-bottom: 20px;
+}
+.covers > p {
+  margin: 0 0 12px;
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+  line-height: 1.55;
+}
+.covers dl {
+  margin: 0;
+}
+.covers dl > div {
+  display: grid;
+  min-height: 46px;
+  grid-template-columns: 170px minmax(0, 1fr);
+  align-items: baseline;
+  gap: 16px;
+  padding: 13px 16px;
+}
+.covers dt {
+  font-family: var(--font-display);
+  font-size: 0.9375rem;
+  font-stretch: 87.5%;
+  font-weight: 600;
+}
+.covers dd {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+@media (max-width: 860px) {
   .browser {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
   }
-  .nav {
-    border-right: 0;
-    border-bottom: 1px solid color-mix(in oklab, var(--border) 70%, transparent);
+  .groups {
+    flex-direction: row;
+  }
+  .groups button {
+    min-width: 170px;
   }
 }
 </style>
