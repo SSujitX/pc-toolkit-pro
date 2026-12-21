@@ -11,6 +11,8 @@ export interface InputLockShortcut {
 export interface InputLockSettings {
   hotkeyEnabled: boolean;
   shortcut: InputLockShortcut;
+  /** Lower-case letters and digits; empty = no unlock word. */
+  unlockWord: string;
   blockKeyboard: boolean;
   blockMouseButtons: boolean;
   blockMouseMove: boolean;
@@ -19,6 +21,8 @@ export interface InputLockSettings {
 export type LockHotkeyState = 'off' | 'registered' | 'unavailable';
 
 export type ShortcutCheck = 'ok' | 'unsupportedKey' | 'needsModifiers' | 'reserved';
+
+export type UnlockWordCheck = 'ok' | 'tooShort' | 'tooLong' | 'unsupportedCharacter';
 
 export interface InputLockState {
   settings: InputLockSettings;
