@@ -12,7 +12,8 @@ defineProps<{ title: string; description?: string }>();
 .pt-empty {
   display: grid;
   place-items: center;
-  gap: 6px;
+  gap: 4px;
+  place-content: center;
   min-height: 160px;
   color: var(--muted-foreground);
   text-align: center;
@@ -21,7 +22,7 @@ defineProps<{ title: string; description?: string }>();
 h3 {
   margin: 0;
   color: var(--foreground);
-  font-size: 1rem;
+  font-size: 0.9375rem;
 }
 p {
   margin: 0;
