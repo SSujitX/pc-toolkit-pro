@@ -1,6 +1,7 @@
 //! Product domains — no Tauri dependency.
 
 pub mod app_settings;
+pub mod app_update;
 pub mod care;
 pub mod cleaner;
 pub mod cleaner_ai_models;
