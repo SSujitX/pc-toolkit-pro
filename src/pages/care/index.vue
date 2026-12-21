@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { PAGE_IDS } from '@/lib/models/application-shell';
+import { useAppStore } from '@/stores/app-store';
 import PtPageShell from '@/components/custom/pt-page-shell.vue';
 import PtConfirmDialog from '@/components/custom/pt-confirm-dialog.vue';
 import { useCareStore } from '@/stores/care-store';
@@ -25,21 +27,28 @@ function selectTab(next: CareTab) {
   tab.value = next;
 }
 
+// The global search can ask for the Startup tab directly.
+const app = useAppStore();
+function openRequestedSection() {
+  if (app.takePageSection(PAGE_IDS.care) === 'startup') selectTab('startup');
+}
+onMounted(openRequestedSection);
+watch(() => app.pageSection, openRequestedSection);
+
 async function confirmFix() {
   await store.fix(false);
 }
 </script>
 
 <template>
-  <PtPageShell :title="t('care.engine.title')" :subtitle="t('care.engine.subtitle')" content-mode="workspace">
+  <PtPageShell :title="t('care.engine.title')" content-mode="workspace">
     <template #actions>
-      <div class="tabs" role="tablist">
+      <div class="pt-segment" role="tablist">
         <button
           v-for="id in ['scan', 'startup'] as const"
           :key="id"
           type="button"
           role="tab"
-          class="tab"
           :aria-selected="tab === id"
           :data-active="tab === id"
           :disabled="store.busy && tab !== id"
@@ -91,37 +100,5 @@ async function confirmFix() {
 .care-body > * {
   flex: 1;
   min-height: 0;
-}
-.tabs {
-  display: inline-flex;
-  gap: 2px;
-  border: 1px solid color-mix(in oklab, var(--border) 70%, transparent);
-  border-radius: 12px;
-  background: var(--muted);
-  padding: 3px;
-}
-.tab {
-  min-height: 32px;
-  border: 0;
-  border-radius: 9px;
-  background: transparent;
-  color: var(--muted-foreground);
-  padding: 0 16px;
-  font-size: 0.8125rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition: background-color 0.12s ease, color 0.12s ease, box-shadow 0.12s ease;
-}
-.tab:hover:not(:disabled) {
-  color: var(--foreground);
-}
-.tab[data-active='true'] {
-  background: var(--card);
-  color: var(--foreground);
-  box-shadow: 0 1px 3px color-mix(in oklab, var(--foreground) 12%, transparent);
-}
-.tab:disabled {
-  opacity: 0.5;
-  cursor: default;
 }
 </style>
