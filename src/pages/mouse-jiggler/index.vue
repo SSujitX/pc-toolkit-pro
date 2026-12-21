@@ -1,21 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
-import {
-  ArrowDownUp,
-  Coffee,
-  Gauge,
-  Hourglass,
-  MousePointer2,
-  MoveDiagonal,
-  Play,
-  Route,
-  Square,
-  Timer,
-  TriangleAlert,
-  Undo2,
-  UserRoundX,
-} from '@lucide/vue';
 import PtPageShell from '@/components/custom/pt-page-shell.vue';
 import PtSoftSelect from '@/components/custom/pt-soft-select.vue';
 import PtSwitch from '@/components/custom/pt-switch.vue';
@@ -80,7 +65,7 @@ const statusMeta = computed(() => {
     const time = new Date(s.stopAtMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     parts.push(t('mouseJiggler.status.stopsAt', { time }));
   }
-  return parts.join(' · ');
+  return parts.join(', ');
 });
 
 const styleOptions = computed(() => [
@@ -137,229 +122,121 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <PtPageShell :title="t('mouseJiggler.title')" :subtitle="t('mouseJiggler.subtitle')">
-    <div v-if="settings && status && limits" class="jiggler-page">
-      <section class="card status-card" :class="{ running }" aria-live="polite">
-        <span class="status-icon" aria-hidden="true">
-          <MousePointer2 :size="22" :stroke-width="1.9" />
-        </span>
-        <div class="row-copy">
-          <strong>{{ statusTitle }}</strong>
-          <p>{{ statusBody }}</p>
-          <span v-if="statusMeta" class="row-meta">{{ statusMeta }}</span>
-          <span v-if="status.lastIssue === 'blocked'" class="row-meta issue" role="alert">
-            <TriangleAlert :size="14" :stroke-width="2" aria-hidden="true" />
-            {{ t('mouseJiggler.issue.blocked') }}
-          </span>
-        </div>
-        <button
-          v-if="running"
-          type="button"
-          class="pt-btn"
-          :disabled="store.working"
-          @click="store.stop()"
-        >
-          <Square :size="15" :stroke-width="2" aria-hidden="true" />
-          {{ t('mouseJiggler.stop') }}
-        </button>
-        <button
-          v-else
-          type="button"
-          class="pt-btn pt-btn-primary"
-          :disabled="store.working"
-          @click="store.start()"
-        >
-          <Play :size="16" :stroke-width="2" aria-hidden="true" />
-          {{ t('mouseJiggler.start') }}
-        </button>
+  <PtPageShell :title="t('mouseJiggler.title')" narrow>
+    <template v-if="settings && status" #actions>
+      <button
+        v-if="running"
+        type="button"
+        class="pt-btn"
+        :disabled="store.working"
+        @click="store.stop()"
+      >
+        {{ t('mouseJiggler.stop') }}
+      </button>
+      <button
+        v-else
+        type="button"
+        class="pt-btn pt-btn-primary"
+        :disabled="store.working"
+        @click="store.start()"
+      >
+        {{ t('mouseJiggler.start') }}
+      </button>
+    </template>
+
+    <template v-if="settings && status && limits">
+      <section class="state" :data-running="running" aria-live="polite">
+        <h2>{{ statusTitle }}</h2>
+        <p>{{ statusBody }}</p>
+        <p v-if="statusMeta" class="meta">{{ statusMeta }}</p>
+        <p v-if="status.lastIssue === 'blocked'" class="issue" role="alert">
+          {{ t('mouseJiggler.issue.blocked') }}
+        </p>
       </section>
 
-      <section class="group">
-        <h2 class="group-label">{{ t('mouseJiggler.groups.movement') }}</h2>
-        <div class="card">
-          <div class="setting-row">
-            <span class="row-icon" aria-hidden="true"><Route :size="18" :stroke-width="1.9" /></span>
-            <div class="row-copy">
+      <section class="pt-sheet">
+        <h2>{{ t('mouseJiggler.groups.movement') }}</h2>
+        <div class="pt-panel">
+          <div class="pt-row">
+            <div class="pt-row-copy">
               <strong>{{ t('mouseJiggler.styleLabel') }}</strong>
-              <p>
+              <small>
                 {{ natural ? t('mouseJiggler.style.naturalBody') : t('mouseJiggler.style.subtleBody') }}
-              </p>
+              </small>
             </div>
-            <div class="row-control">
-              <PtSoftSelect
-                :model-value="settings.style"
-                :options="styleOptions"
-                :aria-label="t('mouseJiggler.styleLabel')"
-                @update:model-value="save({ style: $event as JiggleStyle })"
-              />
-            </div>
+            <PtSoftSelect
+              class="select"
+              :model-value="settings.style"
+              :options="styleOptions"
+              :aria-label="t('mouseJiggler.styleLabel')"
+              @update:model-value="save({ style: $event as JiggleStyle })"
+            />
           </div>
-
           <template v-if="natural">
-            <div class="setting-row">
-              <span class="row-icon" aria-hidden="true">
-                <MoveDiagonal :size="18" :stroke-width="1.9" />
-              </span>
-              <div class="row-copy">
+            <div class="pt-row">
+              <div class="pt-row-copy">
                 <strong>{{ t('mouseJiggler.distance') }}</strong>
-                <p>{{ t('mouseJiggler.distanceBody') }}</p>
               </div>
               <div class="range">
-                <input
-                  type="number"
-                  inputmode="numeric"
-                  step="1"
-                  :min="limits.distancePx[0]"
-                  :max="limits.distancePx[1]"
-                  :value="settings.distanceMinPx"
-                  :aria-label="t('mouseJiggler.distanceMin')"
-                  @change="commitNumber('distanceMinPx', $event)"
-                />
-                <span>{{ t('mouseJiggler.rangeTo') }}</span>
-                <input
-                  type="number"
-                  inputmode="numeric"
-                  step="1"
-                  :min="limits.distancePx[0]"
-                  :max="limits.distancePx[1]"
-                  :value="settings.distanceMaxPx"
-                  :aria-label="t('mouseJiggler.distanceMax')"
-                  @change="commitNumber('distanceMaxPx', $event)"
-                />
-                <span>{{ t('mouseJiggler.unit.pixels') }}</span>
-              </div>
-            </div>
-
-            <div class="setting-row">
-              <span class="row-icon" aria-hidden="true"><Gauge :size="18" :stroke-width="1.9" /></span>
-              <div class="row-copy">
-                <strong>{{ t('mouseJiggler.speedLabel') }}</strong>
-                <p>{{ t('mouseJiggler.speedBody') }}</p>
-              </div>
-              <div class="row-control">
-                <PtSoftSelect
-                  :model-value="settings.speed"
-                  :options="speedOptions"
-                  :aria-label="t('mouseJiggler.speedLabel')"
-                  @update:model-value="save({ speed: $event as JiggleSpeed })"
-                />
-              </div>
-            </div>
-
-            <div class="setting-row">
-              <span class="row-icon" aria-hidden="true"><Undo2 :size="18" :stroke-width="1.9" /></span>
-              <div class="row-copy">
-                <strong>{{ t('mouseJiggler.returnToStart') }}</strong>
-                <p>{{ t('mouseJiggler.returnToStartBody') }}</p>
-              </div>
-              <PtSwitch
-                :model-value="settings.returnToStart"
-                :aria-label="t('mouseJiggler.returnToStart')"
-                @update:model-value="save({ returnToStart: $event })"
-              />
-            </div>
-          </template>
-        </div>
-      </section>
-
-      <section class="group">
-        <h2 class="group-label">{{ t('mouseJiggler.groups.timing') }}</h2>
-        <div class="card">
-          <div class="setting-row">
-            <span class="row-icon" aria-hidden="true"><Timer :size="18" :stroke-width="1.9" /></span>
-            <div class="row-copy">
-              <strong>{{ t('mouseJiggler.interval') }}</strong>
-              <p>{{ t('mouseJiggler.intervalBody') }}</p>
-            </div>
-            <div class="range">
               <input
                 type="number"
+                class="pt-input num"
                 inputmode="numeric"
                 step="1"
-                :min="limits.intervalSecs[0]"
-                :max="limits.intervalSecs[1]"
-                :value="settings.intervalMinSecs"
-                :aria-label="t('mouseJiggler.intervalMin')"
-                @change="commitNumber('intervalMinSecs', $event)"
+                :min="limits.distancePx[0]"
+                :max="limits.distancePx[1]"
+                :value="settings.distanceMinPx"
+                :aria-label="t('mouseJiggler.distanceMin')"
+                @change="commitNumber('distanceMinPx', $event)"
               />
               <span>{{ t('mouseJiggler.rangeTo') }}</span>
               <input
                 type="number"
+                class="pt-input num"
                 inputmode="numeric"
                 step="1"
-                :min="limits.intervalSecs[0]"
-                :max="limits.intervalSecs[1]"
-                :value="settings.intervalMaxSecs"
-                :aria-label="t('mouseJiggler.intervalMax')"
-                @change="commitNumber('intervalMaxSecs', $event)"
+                :min="limits.distancePx[0]"
+                :max="limits.distancePx[1]"
+                :value="settings.distanceMaxPx"
+                :aria-label="t('mouseJiggler.distanceMax')"
+                @change="commitNumber('distanceMaxPx', $event)"
               />
-              <span>{{ t('mouseJiggler.unit.seconds') }}</span>
+              <span>{{ t('mouseJiggler.unit.pixels') }}</span>
+              </div>
             </div>
-          </div>
-
-          <div class="setting-row">
-            <span class="row-icon" aria-hidden="true">
-              <UserRoundX :size="18" :stroke-width="1.9" />
-            </span>
-            <div class="row-copy">
-              <strong>{{ t('mouseJiggler.onlyWhenIdle') }}</strong>
-              <p>{{ t('mouseJiggler.onlyWhenIdleBody') }}</p>
-            </div>
-            <div v-if="settings.onlyWhenIdle" class="range">
-              <input
-                type="number"
-                inputmode="numeric"
-                step="1"
-                :min="limits.idleSecs[0]"
-                :max="limits.idleSecs[1]"
-                :value="settings.idleSecs"
-                :aria-label="t('mouseJiggler.idleSecs')"
-                @change="commitNumber('idleSecs', $event)"
-              />
-              <span>{{ t('mouseJiggler.unit.seconds') }}</span>
-            </div>
-            <PtSwitch
-              :model-value="settings.onlyWhenIdle"
-              :aria-label="t('mouseJiggler.onlyWhenIdle')"
-              @update:model-value="save({ onlyWhenIdle: $event })"
-            />
-          </div>
-
-          <div class="setting-row">
-            <span class="row-icon" aria-hidden="true">
-              <Hourglass :size="18" :stroke-width="1.9" />
-            </span>
-            <div class="row-copy">
-              <strong>{{ t('mouseJiggler.stopAfterLabel') }}</strong>
-              <p>{{ t('mouseJiggler.stopAfterBody') }}</p>
-            </div>
-            <div class="row-control">
+            <div class="pt-row">
+              <div class="pt-row-copy">
+                <strong>{{ t('mouseJiggler.speedLabel') }}</strong>
+              </div>
               <PtSoftSelect
-                :model-value="settings.stopAfterMinutes"
-                :options="stopAfterOptions"
-                :aria-label="t('mouseJiggler.stopAfterLabel')"
-                @update:model-value="save({ stopAfterMinutes: Number($event) })"
+                class="select"
+                :model-value="settings.speed"
+                :options="speedOptions"
+                :aria-label="t('mouseJiggler.speedLabel')"
+                @update:model-value="save({ speed: $event as JiggleSpeed })"
               />
             </div>
-          </div>
-        </div>
-      </section>
-
-      <section class="group">
-        <h2 class="group-label">{{ t('mouseJiggler.groups.extras') }}</h2>
-        <div class="card">
-          <div class="setting-row">
-            <span class="row-icon" aria-hidden="true">
-              <ArrowDownUp :size="18" :stroke-width="1.9" />
-            </span>
-            <div class="row-copy">
+            <div class="pt-row">
+              <div class="pt-row-copy">
+              <strong>{{ t('mouseJiggler.returnToStart') }}</strong>
+            </div>
+              <PtSwitch
+              :model-value="settings.returnToStart"
+              :aria-label="t('mouseJiggler.returnToStart')"
+              @update:model-value="save({ returnToStart: $event })"
+            />
+            </div>
+          </template>
+          <div class="pt-row">
+            <div class="pt-row-copy">
               <strong>{{ t('mouseJiggler.scroll') }}</strong>
-              <p>{{ t('mouseJiggler.scrollBody') }}</p>
+              <small>{{ t('mouseJiggler.scrollBody') }}</small>
             </div>
             <div v-if="settings.scroll" class="range">
               <span>{{ t('mouseJiggler.scrollUpTo') }}</span>
               <input
                 type="number"
+                class="pt-input num"
                 inputmode="numeric"
                 step="1"
                 :min="limits.scrollNotches[0]"
@@ -376,12 +253,85 @@ onBeforeUnmount(() => {
               @update:model-value="save({ scroll: $event })"
             />
           </div>
+        </div>
+      </section>
 
-          <div class="setting-row">
-            <span class="row-icon" aria-hidden="true"><Coffee :size="18" :stroke-width="1.9" /></span>
-            <div class="row-copy">
+      <section class="pt-sheet">
+        <h2>{{ t('mouseJiggler.groups.timing') }}</h2>
+        <div class="pt-panel">
+          <div class="pt-row">
+            <div class="pt-row-copy">
+              <strong>{{ t('mouseJiggler.interval') }}</strong>
+              <small>{{ t('mouseJiggler.intervalBody') }}</small>
+            </div>
+            <div class="range">
+              <input
+                type="number"
+                class="pt-input num"
+                inputmode="numeric"
+                step="1"
+                :min="limits.intervalSecs[0]"
+                :max="limits.intervalSecs[1]"
+                :value="settings.intervalMinSecs"
+                :aria-label="t('mouseJiggler.intervalMin')"
+                @change="commitNumber('intervalMinSecs', $event)"
+              />
+              <span>{{ t('mouseJiggler.rangeTo') }}</span>
+              <input
+                type="number"
+                class="pt-input num"
+                inputmode="numeric"
+                step="1"
+                :min="limits.intervalSecs[0]"
+                :max="limits.intervalSecs[1]"
+                :value="settings.intervalMaxSecs"
+                :aria-label="t('mouseJiggler.intervalMax')"
+                @change="commitNumber('intervalMaxSecs', $event)"
+              />
+              <span>{{ t('mouseJiggler.unit.seconds') }}</span>
+            </div>
+          </div>
+          <div class="pt-row">
+            <div class="pt-row-copy">
+              <strong>{{ t('mouseJiggler.onlyWhenIdle') }}</strong>
+              <small>{{ t('mouseJiggler.onlyWhenIdleBody') }}</small>
+            </div>
+            <div v-if="settings.onlyWhenIdle" class="range">
+              <input
+                type="number"
+                class="pt-input num"
+                inputmode="numeric"
+                step="1"
+                :min="limits.idleSecs[0]"
+                :max="limits.idleSecs[1]"
+                :value="settings.idleSecs"
+                :aria-label="t('mouseJiggler.idleSecs')"
+                @change="commitNumber('idleSecs', $event)"
+              />
+              <span>{{ t('mouseJiggler.unit.seconds') }}</span>
+            </div>
+            <PtSwitch
+              :model-value="settings.onlyWhenIdle"
+              :aria-label="t('mouseJiggler.onlyWhenIdle')"
+              @update:model-value="save({ onlyWhenIdle: $event })"
+            />
+          </div>
+          <div class="pt-row">
+            <div class="pt-row-copy">
+              <strong>{{ t('mouseJiggler.stopAfterLabel') }}</strong>
+            </div>
+            <PtSoftSelect
+              class="select"
+              :model-value="settings.stopAfterMinutes"
+              :options="stopAfterOptions"
+              :aria-label="t('mouseJiggler.stopAfterLabel')"
+              @update:model-value="save({ stopAfterMinutes: Number($event) })"
+            />
+          </div>
+          <div class="pt-row">
+            <div class="pt-row-copy">
               <strong>{{ t('mouseJiggler.keepAwake') }}</strong>
-              <p>{{ t('mouseJiggler.keepAwakeBody') }}</p>
+              <small>{{ t('mouseJiggler.keepAwakeBody') }}</small>
             </div>
             <PtSwitch
               :model-value="settings.keepAwake"
@@ -392,184 +342,69 @@ onBeforeUnmount(() => {
         </div>
       </section>
 
-      <section class="group">
-        <h2 class="group-label">{{ t('mouseJiggler.groups.notes') }}</h2>
-        <div class="card notes">
-          <ul>
-            <li>{{ t('mouseJiggler.notes.interrupt') }}</li>
-            <li>{{ t('mouseJiggler.notes.inputLock') }}</li>
-            <li v-if="!store.state?.elevated">{{ t('mouseJiggler.notes.admin') }}</li>
-            <li>{{ t('mouseJiggler.notes.detectable') }}</li>
-            <li>{{ t('mouseJiggler.notes.startsStopped') }}</li>
-          </ul>
-        </div>
+      <section class="pt-sheet">
+        <h2>{{ t('mouseJiggler.groups.notes') }}</h2>
+        <ul class="pt-notes">
+          <li>{{ t('mouseJiggler.notes.detectable') }}</li>
+          <li v-if="!store.state?.elevated">{{ t('mouseJiggler.notes.admin') }}</li>
+          <li>{{ t('mouseJiggler.notes.inputLock') }}</li>
+          <li>{{ t('mouseJiggler.notes.startsStopped') }}</li>
+        </ul>
       </section>
-    </div>
+    </template>
   </PtPageShell>
 </template>
 
 <style scoped>
-.jiggler-page {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-  flex-direction: column;
-  gap: 18px;
-  max-width: 760px;
-  overflow: auto;
-  padding-bottom: 20px;
-}
-.group {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.group-label {
-  margin: 0;
-  padding-inline: 4px;
-  color: var(--muted-foreground);
-  font-size: 0.6875rem;
-  font-weight: 650;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-}
-.card {
-  /* Select menus open over the next card. */
-  overflow: visible;
-  border: 1px solid color-mix(in oklab, var(--border) 78%, transparent);
-  border-radius: 16px;
-  background: var(--card);
-  box-shadow: var(--shadow-card);
-}
-.status-card {
-  display: flex;
+.state {
   flex: none;
-  align-items: center;
-  gap: 14px;
-  padding: 16px;
+  padding: 12px 14px 13px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  background: var(--surface-soft);
 }
-.status-card.running {
-  border-color: color-mix(in oklab, var(--primary) 45%, var(--border));
-  background: color-mix(in oklab, var(--primary) 6%, var(--card));
-}
-.status-icon {
-  display: grid;
-  width: 44px;
-  height: 44px;
-  flex: none;
-  place-items: center;
-  border-radius: 12px;
-  background: var(--muted);
-  color: var(--muted-foreground);
-}
-.status-card.running .status-icon {
+/* On is a solid block, like a used cell: readable from across the room. */
+.state[data-running='true'] {
+  border-color: var(--primary);
   background: var(--primary);
   color: var(--primary-foreground);
 }
-.setting-row {
-  display: flex;
-  width: 100%;
-  min-height: 72px;
-  align-items: center;
-  gap: 14px;
-  border-bottom: 1px solid color-mix(in oklab, var(--border) 70%, transparent);
-  padding: 14px 16px;
+.state[data-running='true'] p {
+  color: inherit;
 }
-.setting-row:last-child {
-  border-bottom: 0;
+.state h2 {
+  margin: 0;
+  font-size: 1.1875rem;
+  line-height: 1.25;
 }
-.row-icon {
-  display: grid;
-  width: 36px;
-  height: 36px;
-  flex: none;
-  place-items: center;
-  border-radius: 10px;
-  background: color-mix(in oklab, var(--primary) 12%, transparent);
-  color: var(--primary);
-}
-.row-copy {
-  min-width: 0;
-  flex: 1;
-}
-.row-copy strong {
-  display: block;
-  font-size: 0.875rem;
-  font-weight: 650;
-}
-.row-copy p {
-  margin: 3px 0 0;
+.state p {
+  margin: 2px 0 0;
   color: var(--muted-foreground);
-  font-size: 0.75rem;
-  line-height: 1.4;
-}
-.row-meta {
-  display: block;
-  margin-top: 4px;
-  color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
   font-variant-numeric: tabular-nums;
-  line-height: 1.4;
 }
-.row-meta.issue {
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
+.state .issue {
+  font-weight: 600;
   color: var(--warning);
 }
-.row-meta.issue svg {
-  flex: none;
-  margin-top: 2px;
-}
-.row-control {
-  width: min(180px, 38vw);
+.select {
+  width: 150px;
   flex: none;
 }
 .range {
-  display: flex;
+  display: inline-flex;
   flex: none;
   align-items: center;
   gap: 8px;
   color: var(--muted-foreground);
   font-size: 0.75rem;
 }
-.range input {
+.num {
   width: 68px;
-  height: 34px;
-  padding: 0 8px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--surface-soft);
-  color: var(--foreground);
-  font-size: 0.8125rem;
-  font-variant-numeric: tabular-nums;
-  text-align: center;
-  outline: none;
 }
-.range input:focus {
-  border-color: var(--primary);
-}
-.notes {
-  padding: 12px 16px;
-}
-.notes ul {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin: 0;
-  padding-left: 18px;
-  color: var(--muted-foreground);
-  font-size: 0.8125rem;
-  line-height: 1.45;
-}
-
 @media (max-width: 720px) {
-  .setting-row,
-  .status-card {
+  .pt-row {
     flex-wrap: wrap;
-  }
-  .row-control {
-    width: 100%;
   }
 }
 </style>
