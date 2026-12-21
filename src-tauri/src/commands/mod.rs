@@ -11,4 +11,5 @@ pub mod settings;
 pub mod startup;
 pub mod system_info;
 pub mod uninstaller;
+pub mod updates;
 pub mod window;
