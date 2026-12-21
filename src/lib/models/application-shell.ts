@@ -9,6 +9,8 @@ export const PAGE_IDS = {
   care: 'care',
   uninstaller: 'uninstaller',
   power: 'power',
+  inputLock: 'inputLock',
+  mouseJiggler: 'mouseJiggler',
   information: 'information',
   history: 'history',
   settings: 'settings',
@@ -24,6 +26,8 @@ export type NavIconId =
   | 'heart-pulse'
   | 'package-x'
   | 'power'
+  | 'keyboard-off'
+  | 'mouse-pointer'
   | 'info'
   | 'history'
   | 'settings';
@@ -59,6 +63,14 @@ export const PRIMARY_NAV_GROUPS: readonly NavGroup[] = [
       { id: PAGE_IDS.monitor, icon: 'gauge' },
       { id: PAGE_IDS.power, icon: 'power' },
       { id: PAGE_IDS.information, icon: 'info' },
+    ],
+  },
+  {
+    id: 'tools',
+    titleKey: 'navigation.groups.tools',
+    items: [
+      { id: PAGE_IDS.inputLock, icon: 'keyboard-off' },
+      { id: PAGE_IDS.mouseJiggler, icon: 'mouse-pointer' },
     ],
   },
 ] as const;
