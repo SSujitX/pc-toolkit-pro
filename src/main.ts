@@ -8,8 +8,6 @@ import { useMemoryCleanerStore } from './stores/memory-cleaner-store';
 import { setupTray } from './lib/services/tray-service';
 import './assets/main.css';
 
-document.documentElement.dataset.skin = 'pctoolkit';
-
 const app = createApp(App);
 const pinia = createPinia();
 app.use(pinia);
