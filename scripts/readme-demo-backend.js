@@ -179,8 +179,8 @@
 
   // --- Tools ---
   const inputLock = {
-    settings: { hotkeyEnabled: true, shortcut: { ctrl: true, alt: true, shift: true, key: 'KeyL' }, unlockWord: 'sesame', blockKeyboard: true, blockMouseButtons: true, blockMouseMove: false },
-    locked: false, hotkey: 'registered', available: true, elevated: true,
+    settings: { hotkeyEnabled: true, shortcut: { ctrl: true, alt: true, shift: true, key: 'KeyL' }, unlockWord: 'sesame', lockWithWord: true, blockKeyboard: true, blockMouseButtons: true, freezePointer: false },
+    locked: false, hotkey: 'ready', word: 'ready', available: true, elevated: true,
   };
   const jiggler = {
     settings: { style: 'natural', intervalMinSecs: 20, intervalMaxSecs: 60, distanceMinPx: 80, distanceMaxPx: 400, speed: 'normal', returnToStart: false, scroll: true, scrollNotches: 2, onlyWhenIdle: true, idleSecs: 30, keepAwake: true, stopAfterMinutes: 0 },
