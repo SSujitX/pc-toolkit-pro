@@ -84,30 +84,30 @@ function onDismiss() {
 .pt-dialog-panel {
   position: relative;
   z-index: 1;
-  width: min(520px, calc(100vw - 32px));
+  width: min(460px, calc(100vw - 32px));
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--radius-panel);
   background: var(--card);
-  box-shadow: 0 25px 50px -12px rgb(0 0 0 / 25%);
+  box-shadow: var(--shadow-float);
 }
 .pt-dialog-header {
-  padding: 16px 20px 10px;
+  padding: 18px 20px 6px;
 }
 .pt-dialog-header h2 {
   margin: 0;
-  font-size: 1rem;
+  font-size: 1.0625rem;
 }
 .pt-dialog-header p {
-  margin: 6px 0 0;
+  margin: 8px 0 0;
   color: var(--muted-foreground);
   font-size: 0.8125rem;
-  line-height: 1.45;
+  line-height: 1.5;
 }
 .pt-dialog-footer {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
-  padding: 10px 20px 16px;
+  padding: 14px 20px 18px;
 }
 /* Use global .pt-btn / .pt-btn-primary from main.css — local :hover was
    washing out primary text (muted background + light foreground). */

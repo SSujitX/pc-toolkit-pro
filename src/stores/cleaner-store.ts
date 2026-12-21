@@ -12,6 +12,7 @@ import { PAGE_IDS } from '@/lib/models/application-shell';
 import { isCancelledError } from '@/lib/utils/errors';
 import { useAppStore } from './app-store';
 import { useHistoryStore } from './history-store';
+import { useMonitorStore } from './monitor-store';
 
 export const useCleanerStore = defineStore('cleaner', {
   state: () => ({
@@ -21,6 +22,8 @@ export const useCleanerStore = defineStore('cleaner', {
     activePreset: null as CleanerPreset | null,
     progress: null as CleanupProgress | null,
     result: null as CleanupResult | null,
+    /** The action `result` belongs to: opening a Windows tool has no size to report. */
+    resultPreset: null as CleanerPreset | null,
     log: [] as string[],
   }),
   actions: {
@@ -38,7 +41,9 @@ export const useCleanerStore = defineStore('cleaner', {
         this.result = await CleanerService.executeWithProgress(categories, (p) => {
           this.progress = p;
         }, 'cleaner');
+        this.resultPreset = preset;
         this.log = this.result.log;
+        void useMonitorStore().refreshQuiet();
         void useHistoryStore().load({ reportError: false });
       } catch (error) {
         if (!isCancelledError(error)) app.reportError(error);

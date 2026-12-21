@@ -1,30 +1,61 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import type { RingTone } from './care-ui';
 
-/** Progress ring: determinate arc (smoothly tweened via a registered custom property) plus an
- *  optional continuously rotating activity sweep. Pure CSS — no SVG markup. */
+/** One segment per check. The colours come from the caller; while work runs, light keeps circling
+ *  over the ring so a slow check never looks stuck. Pure CSS, no SVG. */
 const props = withDefaults(
   defineProps<{
-    percent: number;
+    segments: readonly RingTone[];
     size?: number;
     thickness?: number;
-    spinning?: boolean;
+    busy?: boolean;
+    /** Percentage for assistive technology; leave out for a decorative ring. */
+    percent?: number;
   }>(),
-  { size: 200, thickness: 10, spinning: false }
+  { size: 200, thickness: 14, busy: false, percent: undefined }
 );
 
-const style = computed(() => ({
-  '--care-pct': Math.max(0, Math.min(100, props.percent)),
-  '--ring-size': `${props.size}px`,
-  '--ring-thickness': `${props.thickness}px`,
-}));
+const COLORS: Record<RingTone, string> = {
+  off: 'var(--cell-empty)',
+  on: 'var(--primary)',
+  running: 'color-mix(in oklab, var(--primary) 45%, var(--cell-empty))',
+  done: 'var(--primary)',
+  found: 'var(--reclaim)',
+  failed: 'var(--destructive)',
+  skipped: 'color-mix(in oklab, var(--muted-foreground) 45%, var(--cell-empty))',
+};
+
+const style = computed(() => {
+  const count = Math.max(1, props.segments.length);
+  const step = 360 / count;
+  // The gap is a fixed width on the outer edge, whatever the size of the ring.
+  const gap = count > 1 ? Math.min(step / 3, (3 / (Math.PI * props.size)) * 360) : 0;
+  const stops = props.segments.map((tone, i) => {
+    const from = i * step + gap / 2;
+    const to = (i + 1) * step - gap / 2;
+    return `transparent ${from}deg, ${COLORS[tone]} ${from}deg ${to}deg, transparent ${to}deg`;
+  });
+  return {
+    '--ring-size': `${props.size}px`,
+    '--ring-thickness': `${props.thickness}px`,
+    '--ring-colors': `conic-gradient(from 0deg, ${stops.join(', ')})`,
+  };
+});
 </script>
 
 <template>
-  <div class="care-ring" :style="style" role="progressbar" :aria-valuenow="Math.round(percent)" aria-valuemin="0" aria-valuemax="100">
-    <div class="care-ring-track" />
-    <div class="care-ring-arc" />
-    <div v-if="spinning" class="care-ring-sweep" />
+  <div
+    class="care-ring"
+    :style="style"
+    :role="percent === undefined ? undefined : 'progressbar'"
+    :aria-valuenow="percent === undefined ? undefined : Math.round(percent)"
+    :aria-valuemin="percent === undefined ? undefined : 0"
+    :aria-valuemax="percent === undefined ? undefined : 100"
+  >
+    <div class="care-ring-track" aria-hidden="true">
+      <div v-if="busy" class="care-ring-light" />
+    </div>
     <div class="care-ring-center">
       <slot />
     </div>
@@ -32,27 +63,18 @@ const style = computed(() => ({
 </template>
 
 <style scoped>
-@property --care-pct {
-  syntax: '<number>';
-  inherits: true;
-  initial-value: 0;
-}
-
 .care-ring {
   position: relative;
   width: var(--ring-size);
   height: var(--ring-size);
   flex: none;
-  border-radius: 50%;
-  isolation: isolate;
-  transition: --care-pct 420ms cubic-bezier(0.22, 1, 0.36, 1);
 }
-.care-ring-track,
-.care-ring-arc,
-.care-ring-sweep {
+.care-ring-track {
   position: absolute;
   inset: 0;
+  overflow: hidden;
   border-radius: 50%;
+  background: var(--ring-colors);
   -webkit-mask: radial-gradient(
     farthest-side,
     transparent calc(100% - var(--ring-thickness)),
@@ -63,27 +85,13 @@ const style = computed(() => ({
     transparent calc(100% - var(--ring-thickness)),
     #000 calc(100% - var(--ring-thickness) + 0.5px)
   );
-  pointer-events: none;
 }
-.care-ring-track {
-  background: color-mix(in oklab, var(--primary) 14%, var(--muted));
-}
-.care-ring-arc {
-  background: conic-gradient(
-    from 0deg,
-    var(--primary) calc(var(--care-pct) * 1%),
-    transparent calc(var(--care-pct) * 1%)
-  );
-}
-/* Activity sweep on top of the arc: always rotating while work is in flight. */
-.care-ring-sweep {
-  background: conic-gradient(
-    from 0deg,
-    color-mix(in oklab, var(--primary-foreground) 55%, transparent) 0deg,
-    transparent 70deg
-  );
-  mix-blend-mode: soft-light;
-  animation: care-ring-spin 1.1s linear infinite;
+.care-ring-light {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: conic-gradient(from 0deg, transparent 250deg, color-mix(in oklab, white 60%, transparent) 350deg, transparent 360deg);
+  animation: pt-spin 1.4s linear infinite;
 }
 .care-ring-center {
   position: absolute;
@@ -91,25 +99,11 @@ const style = computed(() => ({
   display: grid;
   place-items: center;
   border-radius: 50%;
-  background: color-mix(in oklab, var(--primary) 6%, var(--card));
   text-align: center;
 }
-
-@keyframes care-ring-spin {
-  from {
-    rotate: 0deg;
-  }
-  to {
-    rotate: 360deg;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .care-ring {
-    transition: none;
-  }
-  .care-ring-sweep {
-    animation-duration: 3s;
+  .care-ring-light {
+    animation-duration: 3.4s;
   }
 }
 </style>

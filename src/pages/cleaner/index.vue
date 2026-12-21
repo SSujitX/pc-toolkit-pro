@@ -1,14 +1,9 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import {
-  HardDrive,
-  Paintbrush,
-  Recycle,
-  Sparkles,
-} from '@lucide/vue';
-import type { Component } from 'vue';
+import { ArrowRight, Paintbrush } from '@lucide/vue';
 import PtPageShell from '@/components/custom/pt-page-shell.vue';
+import PtBlockMap from '@/components/custom/pt-block-map.vue';
 import PtConfirmDialog from '@/components/custom/pt-confirm-dialog.vue';
 import PtOperationWorkspace from '@/components/custom/pt-operation-workspace.vue';
 import { formatBytes } from '@/lib/utils/format';
@@ -16,39 +11,54 @@ import type { CleanerPreset } from '@/lib/models/actions';
 import { PAGE_IDS } from '@/lib/models/application-shell';
 import { useAppStore } from '@/stores/app-store';
 import { useCleanerStore } from '@/stores/cleaner-store';
+import { useDeepCleanerStore } from '@/stores/deep-cleaner-store';
+import { useMonitorStore } from '@/stores/monitor-store';
 
-const { t } = useI18n();
+const { t, te } = useI18n();
 const app = useAppStore();
 const store = useCleanerStore();
+const deep = useDeepCleanerStore();
+const monitor = useMonitorStore();
 const confirmOpen = ref(false);
 const pendingPreset = ref<CleanerPreset | null>(null);
 const nowMs = ref(Date.now());
 let elapsedTimer: number | null = null;
 
-const presets: {
-  id: CleanerPreset;
-  icon: Component;
-  tone: 'primary' | 'info' | 'neutral' | 'warn';
-}[] = [
-      { id: 'tempPrefetchRecycle', icon: Paintbrush, tone: 'primary' },
-  { id: 'diskCleanup', icon: HardDrive, tone: 'info' },
-  { id: 'recycleOnly', icon: Recycle, tone: 'neutral' },
-];
+const presets = ['tempPrefetchRecycle', 'recycleOnly', 'diskCleanup'] as const;
+
+/* Drive map: the shell already polls the snapshot, so the map is live without extra work. */
+const MAP_COLUMNS = 60;
+const MAP_ROWS = 4;
+const diskTotal = computed(() => monitor.snapshot?.diskTotal ?? 0);
+const diskUsed = computed(() => monitor.snapshot?.diskUsed ?? 0);
+const diskFree = computed(() => Math.max(0, diskTotal.value - diskUsed.value));
+const blockBytes = computed(() => diskTotal.value / (MAP_COLUMNS * MAP_ROWS));
+/** Known only after a Deep Cleanup scan in this session. */
+const reclaimable = computed(() => (deep.hasScanned ? deep.foundBytes : 0));
 
 const isBusy = computed(() => store.loading);
 const progressPct = computed(() => {
-  if (!store.progress?.total) return isBusy.value ? 22 : 0;
-  return Math.round((store.progress.current / store.progress.total) * 100);
+  if (!store.progress?.total) return 0;
+  // `current` is the step that is running, so its own share is not done yet.
+  return Math.round((Math.max(0, store.progress.current - 0.5) / store.progress.total) * 100);
 });
-const sourceValue = computed(
-  () => store.progress?.message || t('cleaner.preparing')
-);
+/** Core reports the running step by its type name, for example `TempFiles`. */
+const stepText = computed(() => {
+  const name = store.progress?.message ?? '';
+  const key = `cleaner.steps.${name.charAt(0).toLowerCase()}${name.slice(1)}`;
+  return name && te(key) ? t(key) : t('cleaner.steps.preparing');
+});
 const stats = computed(() => [
-  {
-    label: t('cleaner.elapsed'),
-    value: t('common.elapsedSeconds', { count: elapsedSec.value }),
-  },
+  { label: t('common.elapsed'), value: t('common.elapsedSeconds', { count: elapsedSec.value }) },
 ]);
+
+const resultText = computed(() => {
+  const result = store.result;
+  if (!result) return '';
+  if (store.resultPreset === 'diskCleanup') return t('cleaner.resultOpened');
+  if (!result.filesRemoved && !result.freedBytes) return t('cleaner.resultNothing');
+  return t('cleaner.result', { bytes: formatBytes(result.freedBytes), count: result.filesRemoved.toLocaleString() }, result.filesRemoved);
+});
 
 // Elapsed derives from the store's start timestamp, so it stays right after re-mounting mid-run.
 const elapsedSec = computed(() =>
@@ -73,34 +83,28 @@ onUnmounted(() => {
 });
 
 function requestRun(preset: CleanerPreset) {
+  // Opening the Windows tool deletes nothing by itself, so there is nothing to confirm.
+  if (preset === 'diskCleanup') {
+    void store.runPreset(preset);
+    return;
+  }
   pendingPreset.value = preset;
   confirmOpen.value = true;
 }
 
 function confirmRun() {
   const preset = pendingPreset.value;
-  pendingPreset.value = null;
   if (preset) void store.runPreset(preset);
-}
-
-function openDeepCleaner() {
-  app.navigate(PAGE_IDS.deepCleaner);
 }
 </script>
 
 <template>
-  <PtPageShell
-    :title="t('cleaner.title')"
-    :subtitle="t('cleaner.subtitle')"
-    content-mode="workspace"
-  >
+  <PtPageShell :title="t('cleaner.title')" content-mode="workspace">
     <PtOperationWorkspace
       v-if="isBusy"
       :status="t('cleaner.cleaning')"
-      :title="t('cleaner.cleaningTitle')"
-      :source-label="t('cleaner.scanning')"
-      :source-value="sourceValue"
-      :source-icon="Paintbrush"
+      :title="t('cleaner.cleaning')"
+      :source-value="stepText"
       :progress="progressPct"
       :stats="stats"
       :hint="t('cleaner.cancelHint')"
@@ -109,254 +113,150 @@ function openDeepCleaner() {
       @cancel="store.cancel()"
     />
 
-    <div v-else class="cleaner-workspace">
-      <header class="intro">
-        <div class="intro-main">
-          <div class="intro-icon" aria-hidden="true">
-            <Paintbrush :size="22" :stroke-width="1.8" />
-          </div>
-          <div class="intro-copy">
-            <h2>{{ t('cleaner.sectionTitle') }}</h2>
-            <p>{{ t('cleaner.sectionBody') }}</p>
-          </div>
-        </div>
-        <button type="button" class="pt-btn intro-action" @click="openDeepCleaner">
-          <Sparkles :size="16" :stroke-width="2" />
-          {{ t('cleaner.openDeepCleaner') }}
-        </button>
-      </header>
+    <div v-else class="cleaner">
+      <section class="drive pt-panel">
+        <header>
+          <h2 class="pt-section-title">{{ t('cleaner.map.title') }}</h2>
+          <p class="pt-figure">
+            {{ t('cleaner.map.free', { free: formatBytes(diskFree), total: formatBytes(diskTotal) }) }}
+          </p>
+        </header>
+        <PtBlockMap
+          :total="diskTotal"
+          :used="diskUsed"
+          :reclaimable="reclaimable"
+          :columns="MAP_COLUMNS"
+          :rows="MAP_ROWS"
+          :label="t('cleaner.map.label', { used: formatBytes(diskUsed), total: formatBytes(diskTotal) })"
+        />
+        <footer>
+          <span class="key" data-kind="used">{{ t('cleaner.map.used', { size: formatBytes(diskUsed) }) }}</span>
+          <span v-if="reclaimable" class="key" data-kind="reclaim">
+            {{ t('cleaner.map.reclaimable', { size: formatBytes(reclaimable) }) }}
+          </span>
+          <span class="key" data-kind="free">{{ t('cleaner.map.freeKey', { size: formatBytes(diskFree) }) }}</span>
+          <span v-if="diskTotal" class="scale">{{ t('cleaner.map.scale', { size: formatBytes(blockBytes) }) }}</span>
+        </footer>
+      </section>
 
-      <div class="action-list">
-        <article
-          v-for="preset in presets"
-          :key="preset.id"
-          class="action-card"
-          :data-tone="preset.tone"
-        >
-          <div class="action-icon" aria-hidden="true">
-            <component :is="preset.icon" :size="20" :stroke-width="1.9" />
-          </div>
-          <div class="action-body">
-            <strong>{{ t(`cleaner.${preset.id}.title`) }}</strong>
-            <p>{{ t(`cleaner.${preset.id}.body`) }}</p>
+      <p v-if="store.result" class="pt-notice" data-tone="success" role="status">{{ resultText }}</p>
+
+      <section class="pt-panel">
+        <div v-for="preset in presets" :key="preset" class="pt-row">
+          <div class="pt-row-copy">
+            <strong>{{ t(`cleaner.${preset}.title`) }}</strong>
+            <small>{{ t(`cleaner.${preset}.body`) }}</small>
           </div>
           <button
             type="button"
-            class="pt-btn pt-btn-primary action-run"
-            @click="requestRun(preset.id)"
+            class="pt-btn run"
+            :class="{ 'pt-btn-primary': preset === 'tempPrefetchRecycle' }"
+            @click="requestRun(preset)"
           >
-            {{ t('cleaner.run') }}
+            {{ t(`cleaner.${preset}.run`) }}
           </button>
-        </article>
-      </div>
+        </div>
+      </section>
 
-      <div v-if="store.result" class="result-card">
-        <strong>{{ t('cleaner.done') }}</strong>
-        <p>
-          {{
-            t('cleaner.result', {
-              bytes: formatBytes(store.result.freedBytes),
-              files: store.result.filesRemoved,
-            })
-          }}
-        </p>
-        <ul v-if="store.log.length">
-          <li v-for="(line, idx) in store.log" :key="idx">{{ line }}</li>
-        </ul>
-      </div>
+      <button type="button" class="deep-link" @click="app.navigate(PAGE_IDS.deepCleaner)">
+        <span>{{ t('cleaner.deepLink') }}</span>
+        <strong>{{ t('cleaner.openDeepCleaner') }}<ArrowRight :size="15" :stroke-width="2" aria-hidden="true" /></strong>
+      </button>
     </div>
 
     <PtConfirmDialog
       v-model:open="confirmOpen"
-      :title="pendingPreset ? t(`cleaner.${pendingPreset}.title`) : t('common.confirm')"
+      :title="pendingPreset ? t(`cleaner.${pendingPreset}.confirmTitle`) : ''"
       :message="pendingPreset ? t(`cleaner.${pendingPreset}.confirm`) : ''"
+      :confirm-text="pendingPreset ? t(`cleaner.${pendingPreset}.run`) : ''"
       destructive
-      :confirm-text="t('cleaner.run')"
       @confirm="confirmRun"
     />
   </PtPageShell>
 </template>
 
 <style scoped>
-.cleaner-workspace {
+.cleaner {
   display: flex;
-  flex: 1;
-  min-height: 0;
+  flex: none;
   flex-direction: column;
   gap: 14px;
 }
-.intro {
+.drive {
+  padding: 14px;
+}
+.drive header {
   display: flex;
-  flex: none;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 16px;
+  margin-bottom: 12px;
+}
+.drive header p {
+  margin: 0;
+  font-size: 1.125rem;
+}
+.drive footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  margin-top: 10px;
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+.key {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.key::before {
+  content: '';
+  width: 10px;
+  height: 10px;
+  background: var(--cell-empty);
+}
+.key[data-kind='used']::before {
+  background: var(--primary);
+}
+.key[data-kind='reclaim']::before {
+  background: var(--reclaim);
+}
+.scale {
+  margin-left: auto;
+}
+.pt-row {
+  min-height: 60px;
+}
+.run {
+  min-width: 84px;
+}
+.deep-link {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  padding: 16px 18px;
-  border: 1px solid color-mix(in oklab, var(--border) 75%, transparent);
-  border-radius: 14px;
-  background: var(--card);
-  box-shadow: var(--shadow-card);
-}
-.intro-main {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  align-items: flex-start;
-  gap: 14px;
-}
-.intro-icon {
-  display: grid;
-  width: 44px;
-  height: 44px;
-  flex: none;
-  place-items: center;
-  border-radius: 12px;
-  background: color-mix(in oklab, var(--primary) 14%, transparent);
-  color: var(--primary);
-}
-.intro-copy {
-  min-width: 0;
-}
-.intro h2 {
-  margin: 0;
-  color: var(--foreground);
-  font-size: 0.9375rem;
-  font-weight: 650;
-  letter-spacing: -0.02em;
-}
-.intro p {
-  margin: 4px 0 0;
-  max-width: 62ch;
-  color: var(--muted-foreground);
-  font-size: 0.8125rem;
-  line-height: 1.45;
-}
-.intro-action {
-  flex: none;
-  margin-inline-start: auto;
-}
-.action-list {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-  flex-direction: column;
-  gap: 8px;
-  padding: 8px;
-  overflow: auto;
-  border: 1px solid color-mix(in oklab, var(--border) 75%, transparent);
-  border-radius: 14px;
-  background: var(--card);
-  box-shadow: var(--shadow-card);
-}
-.action-card {
-  display: grid;
-  grid-template-columns: 44px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 14px;
-  min-height: 72px;
-  padding: 12px 14px;
-  border: 1px solid transparent;
-  border-radius: 12px;
+  gap: 6px 16px;
+  padding: 2px 14px;
+  border: 0;
+  border-radius: var(--radius-control);
   background: transparent;
-  transition:
-    background-color 0.16s ease,
-    border-color 0.16s ease;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 0.8125rem;
+  text-align: left;
+  cursor: pointer;
 }
-.action-card:hover {
-  background: var(--surface-soft);
-  border-color: color-mix(in oklab, var(--border) 70%, transparent);
-}
-.action-icon {
-  display: grid;
-  width: 44px;
-  height: 44px;
-  place-items: center;
-  border-radius: 12px;
-  background: color-mix(in oklab, var(--primary) 12%, transparent);
+.deep-link strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   color: var(--primary);
-}
-.action-card[data-tone='info'] .action-icon {
-  background: color-mix(in oklab, var(--info, var(--primary)) 14%, transparent);
-  color: var(--info, var(--primary));
-}
-.action-card[data-tone='neutral'] .action-icon {
-  background: var(--surface-soft);
-  color: var(--muted-foreground);
-}
-.action-card[data-tone='warn'] .action-icon {
-  background: color-mix(in oklab, var(--warning) 16%, transparent);
-  color: var(--warning);
-}
-.action-body {
-  min-width: 0;
-}
-.action-body strong {
-  display: block;
-  color: var(--foreground);
-  font-size: 0.875rem;
   font-weight: 600;
-  letter-spacing: -0.01em;
 }
-.action-body p {
-  margin: 3px 0 0;
-  color: var(--muted-foreground);
-  font-size: 0.75rem;
-  line-height: 1.4;
-}
-.action-run {
-  min-width: 88px;
-  justify-self: end;
-}
-.result-card {
-  flex: none;
-  padding: 14px 16px;
-  border: 1px solid color-mix(in oklab, var(--border) 75%, transparent);
-  border-radius: 14px;
-  background: var(--card);
-  box-shadow: var(--shadow-card);
-}
-.result-card strong {
-  display: block;
-  color: var(--foreground);
-  font-size: 0.8125rem;
-}
-.result-card p {
-  margin: 4px 0 0;
-  color: var(--muted-foreground);
-  font-size: 0.8125rem;
-}
-.result-card ul {
-  margin: 8px 0 0;
-  padding-left: 18px;
-  color: var(--muted-foreground);
-  font-size: 0.75rem;
-}
-
-@media (max-width: 900px) {
-  .intro {
-    flex-wrap: wrap;
-    align-items: stretch;
-  }
-  .intro-action {
-    width: 100%;
-    justify-content: center;
-  }
-  .action-card {
-    grid-template-columns: 44px minmax(0, 1fr);
-    grid-template-areas:
-      'icon body'
-      'run run';
-  }
-  .action-icon {
-    grid-area: icon;
-  }
-  .action-body {
-    grid-area: body;
-  }
-  .action-run {
-    grid-area: run;
-    width: 100%;
-    min-width: 0;
-  }
+.deep-link:hover strong {
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 </style>

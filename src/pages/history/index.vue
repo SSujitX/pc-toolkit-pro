@@ -1,23 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import {
-  Brain,
-  CheckCircle2,
-  ChevronRight,
-  HeartPulse,
-  History,
-  Layers,
-  PackageX,
-  Paintbrush,
-  Power,
-  Trash2,
-  X,
-  XCircle,
-} from '@lucide/vue';
 import PtPageShell from '@/components/custom/pt-page-shell.vue';
 import PtConfirmDialog from '@/components/custom/pt-confirm-dialog.vue';
-import PtResultWorkspace from '@/components/custom/pt-result-workspace.vue';
+import PtEmptyState from '@/components/custom/pt-empty-state.vue';
 import type { HistoryRecord } from '@/lib/models/history';
 import { formatBytes } from '@/lib/utils/format';
 import { trapDialogFocus } from '@/lib/services/dialog-focus-service';
@@ -46,66 +32,82 @@ onMounted(() => {
   void store.load();
 });
 
-function categoryIcon(category: string) {
-  if (category === 'deepCleaner') return Layers;
-  if (category === 'memoryCleaner') return Brain;
-  if (category === 'power') return Power;
-  if (category === 'cleaner') return Paintbrush;
-  if (category === 'uninstaller') return PackageX;
-  if (category === 'care') return HeartPulse;
-  return History;
+function formatDate(ms: number, options: Intl.DateTimeFormatOptions): string {
+  return new Intl.DateTimeFormat(locale.value || undefined, options).format(new Date(ms));
+}
+function formatTime(ms: number): string {
+  return formatDate(ms, { hour: 'numeric', minute: '2-digit' });
 }
 
-function formatWhen(ms: number) {
-  try {
-    return new Intl.DateTimeFormat(locale.value || undefined, {
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-    }).format(new Date(ms));
-  } catch {
-    return new Date(ms).toLocaleString();
+function dayLabel(ms: number): string {
+  const midnight = new Date();
+  midnight.setHours(0, 0, 0, 0);
+  if (ms >= midnight.getTime()) return t('history.today');
+  // Not "minus 24 hours": that is wrong on the days the clock changes.
+  midnight.setDate(midnight.getDate() - 1);
+  if (ms >= midnight.getTime()) return t('history.yesterday');
+  const thisYear = new Date(ms).getFullYear() === new Date().getFullYear();
+  return formatDate(ms, {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    ...(thisYear ? {} : { year: 'numeric' }),
+  });
+}
+
+/** Records arrive newest first, so one pass over them yields the days in order. */
+const days = computed(() => {
+  const groups: { label: string; records: HistoryRecord[] }[] = [];
+  for (const record of store.records) {
+    const label = dayLabel(record.startedAtMs);
+    const last = groups[groups.length - 1];
+    if (last?.label === label) last.records.push(record);
+    else groups.push({ label, records: [record] });
   }
+  return groups;
+});
+
+/** Only results that need attention are marked; a plain row means it worked. */
+function outcomeTone(record: HistoryRecord): 'warning' | 'danger' | undefined {
+  if (record.outcome === 'failed') return 'danger';
+  if (record.outcome === 'completedWithWarnings') return 'warning';
+  return undefined;
 }
 
-function durationSec(record: HistoryRecord) {
-  const ms = Math.max(0, record.finishedAtMs - record.startedAtMs);
-  return Math.max(1, Math.round(ms / 1000));
+function durationText(record: HistoryRecord): string {
+  const seconds = Math.max(1, Math.round((record.finishedAtMs - record.startedAtMs) / 1000));
+  if (seconds < 60) return t('history.seconds', { count: seconds }, seconds);
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return t('history.minutes', { count: minutes }, minutes);
+  return t('history.hoursMinutes', { hours: Math.floor(minutes / 60), minutes: minutes % 60 });
 }
 
-function plannedValue(record: HistoryRecord) {
-  if (record.plannedBytes != null) return formatBytes(record.plannedBytes);
-  if (record.selectedItemCount > 0) return String(record.selectedItemCount);
-  return t('history.notCounted');
+function countText(count: number): string {
+  return count > 0 ? count.toLocaleString(locale.value || undefined) : '';
 }
 
-function resultValue(record: HistoryRecord) {
-  if (record.resultBytes != null) return formatBytes(record.resultBytes);
-  if (record.affectedItemCount > 0) return String(record.affectedItemCount);
-  return t('history.notCounted');
-}
-
-function openDetails(record: HistoryRecord) {
-  selected.value = record;
-}
+/** A count of zero says nothing about a shutdown or a lock, so only real numbers are listed. */
+const facts = computed(() => {
+  const record = selected.value;
+  if (!record) return [];
+  const rows = [
+    { label: t('history.duration'), value: durationText(record) },
+    { label: t('history.released'), value: record.resultBytes ? formatBytes(record.resultBytes) : '' },
+    { label: t('history.planned'), value: record.plannedBytes ? formatBytes(record.plannedBytes) : '' },
+    { label: t('history.selectedItems'), value: countText(record.selectedItemCount) },
+    { label: t('history.changedItems'), value: countText(record.affectedItemCount) },
+    { label: t('history.failedItems'), value: countText(record.failedItemCount) },
+  ];
+  return rows.filter((row) => row.value !== '');
+});
 
 function closeDetails() {
   selected.value = null;
 }
-
-async function confirmClear() {
-  await store.clear();
-}
 </script>
 
 <template>
-  <PtPageShell
-    :title="t('history.title')"
-    :subtitle="t('history.subtitle')"
-    content-mode="workspace"
-  >
+  <PtPageShell :title="t('history.title')" content-mode="workspace">
     <template #actions>
       <button
         v-if="hasRecords"
@@ -114,117 +116,68 @@ async function confirmClear() {
         :disabled="store.loading"
         @click="clearOpen = true"
       >
-        <Trash2 :size="16" :stroke-width="2" />
         {{ t('history.clear') }}
       </button>
     </template>
 
-    <PtResultWorkspace>
-      <div v-if="!hasRecords && !store.loading" class="empty">
-        <div class="empty-icon" aria-hidden="true">
-          <History :size="28" :stroke-width="1.7" />
-        </div>
-        <strong>{{ t('history.emptyTitle') }}</strong>
-        <p>{{ t('history.emptyBody') }}</p>
-      </div>
+    <PtEmptyState
+      v-if="!hasRecords && !store.loading"
+      class="empty"
+      :title="t('history.emptyTitle')"
+      :description="t('history.emptyBody')"
+    />
 
-      <div v-else class="table-wrap">
-        <div class="table-head" aria-hidden="true">
-          <span />
-          <span>{{ t('history.activity') }}</span>
-          <span class="num">{{ t('history.planned') }}</span>
-          <span class="num">{{ t('history.result') }}</span>
-          <span />
-        </div>
+    <div v-else class="log">
+      <section v-for="day in days" :key="day.label">
+        <h2>{{ day.label }}</h2>
+        <button
+          v-for="record in day.records"
+          :key="record.id"
+          type="button"
+          class="entry"
+          aria-haspopup="dialog"
+          @click="selected = record"
+        >
+          <time class="pt-figure">{{ formatTime(record.startedAtMs) }}</time>
+          <span class="entry-copy">
+            <strong>{{ t(record.titleKey) }}</strong>
+            <small>{{ record.summary }}</small>
+          </span>
+          <span
+            v-if="record.outcome !== 'completed'"
+            class="pt-tag"
+            :data-tone="outcomeTone(record)"
+          >{{ t(`history.outcomes.${record.outcome}`) }}</span>
+          <strong v-if="record.resultBytes" class="freed pt-figure">
+            {{ formatBytes(record.resultBytes) }}
+          </strong>
+        </button>
+      </section>
+    </div>
 
-        <div class="table-body">
-          <button
-            v-for="record in store.records"
-            :key="record.id"
-            type="button"
-            class="row"
-            @click="openDetails(record)"
-          >
-              <span class="row-icon" :data-category="record.category">
-              <component :is="categoryIcon(record.category)" :size="18" :stroke-width="1.9" />
-            </span>
-            <span class="row-main">
-              <span class="row-title">
-                <strong>{{ t(record.titleKey) }}</strong>
-                <em v-if="record.failedItemCount > 0" class="warn">{{
-                  t('history.statusWarnings')
-                }}</em>
-                <em v-else-if="record.outcome === 'cancelled'" class="muted-pill">{{
-                  t('history.statusCancelled')
-                }}</em>
-              </span>
-              <small>
-                {{ formatWhen(record.startedAtMs) }} · {{ record.summary }}
-              </small>
-            </span>
-            <strong class="num">{{ plannedValue(record) }}</strong>
-            <strong class="num">{{ resultValue(record) }}</strong>
-            <span class="chevron" aria-hidden="true">
-              <ChevronRight :size="16" :stroke-width="2" />
-            </span>
-          </button>
-        </div>
-      </div>
-    </PtResultWorkspace>
-
-    <div v-if="selected" class="detail-root" role="dialog" aria-modal="true" aria-labelledby="pt-history-detail-title">
-      <div class="detail-overlay" @click="closeDetails" />
-      <div ref="detailPanel" class="detail-panel">
-        <header class="detail-header">
-          <div>
-            <h2 id="pt-history-detail-title">{{ t('history.detailTitle') }}</h2>
-            <p>{{ t('history.detailBody') }}</p>
-          </div>
-          <button type="button" class="icon-close" :aria-label="t('common.cancel')" @click="closeDetails">
-            <X :size="18" />
-          </button>
+    <div v-if="selected" class="pt-modal" role="dialog" aria-modal="true" aria-labelledby="pt-history-detail-title">
+      <div class="pt-modal-overlay" @click="closeDetails" />
+      <div ref="detailPanel" class="pt-modal-panel">
+        <header class="pt-modal-head">
+          <h2 id="pt-history-detail-title">{{ t(selected.titleKey) }}</h2>
+          <p>
+            {{ formatDate(selected.startedAtMs, { dateStyle: 'long', timeStyle: 'short' }) }},
+            {{ t(`history.outcomes.${selected.outcome}`) }}
+          </p>
         </header>
-
-        <div class="metrics">
-          <div class="metric">
-            <small>{{ t('history.selectedItems') }}</small>
-            <strong>{{ selected.selectedItemCount }}</strong>
-          </div>
-          <div class="metric">
-            <small>{{ t('history.changedItems') }}</small>
-            <strong>{{ selected.affectedItemCount }}</strong>
-          </div>
-          <div class="metric">
-            <small>{{ t('history.failedItems') }}</small>
-            <strong>{{ selected.failedItemCount }}</strong>
-          </div>
-          <div v-if="selected.resultBytes != null" class="metric">
-            <small>{{ t('history.released') }}</small>
-            <strong>{{ formatBytes(selected.resultBytes) }}</strong>
-          </div>
-        </div>
-
-        <div class="meta">
-          <span>{{ formatWhen(selected.startedAtMs) }}</span>
-          <span>{{ t('history.duration', { seconds: durationSec(selected) }) }}</span>
-        </div>
-
-        <section class="detail-list">
-          <header>
-            <strong>{{ t(selected.titleKey) }}</strong>
-            <span class="outcome" :data-outcome="selected.outcome">
-              <CheckCircle2 v-if="selected.success" :size="14" />
-              <XCircle v-else :size="14" />
-              {{ t(`history.outcomes.${selected.outcome}`) }}
-            </span>
-          </header>
-          <ul v-if="selected.detailLines.length">
+        <div class="pt-modal-body">
+          <dl class="facts">
+            <div v-for="fact in facts" :key="fact.label">
+              <dt>{{ fact.label }}</dt>
+              <dd class="pt-figure">{{ fact.value }}</dd>
+            </div>
+          </dl>
+          <ul v-if="selected.detailLines.length" class="lines">
             <li v-for="(line, idx) in selected.detailLines" :key="idx">{{ line }}</li>
           </ul>
-          <p v-else class="muted">{{ selected.summary }}</p>
-        </section>
-
-        <footer class="detail-footer">
+          <p v-else class="lines">{{ selected.summary }}</p>
+        </div>
+        <footer class="pt-modal-foot">
           <button type="button" class="pt-btn" data-autofocus @click="closeDetails">
             {{ t('common.close') }}
           </button>
@@ -238,310 +191,99 @@ async function confirmClear() {
       :message="t('history.clearBody')"
       :confirm-text="t('history.clear')"
       destructive
-      @confirm="confirmClear"
+      @confirm="store.clear()"
     />
   </PtPageShell>
 </template>
 
 <style scoped>
 .empty {
-  display: flex;
   flex: 1;
+}
+.log {
   min-height: 0;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 28px;
-  border: 1px solid color-mix(in oklab, var(--border) 70%, transparent);
-  border-radius: 14px;
-  background: var(--card);
-  text-align: center;
-  box-shadow: var(--shadow-card);
-}
-.empty-icon {
-  display: grid;
-  width: 64px;
-  height: 64px;
-  place-items: center;
-  margin-bottom: 4px;
-  border-radius: 16px;
-  background: color-mix(in oklab, var(--primary) 12%, transparent);
-  color: var(--primary);
-}
-.empty strong {
-  font-size: 1rem;
-}
-.empty p {
-  margin: 0;
-  max-width: 36ch;
-  color: var(--muted-foreground);
-  font-size: 0.8125rem;
-  line-height: 1.45;
-}
-
-.table-wrap {
-  display: flex;
   flex: 1;
-  min-height: 0;
-  flex-direction: column;
-  border: 1px solid color-mix(in oklab, var(--border) 70%, transparent);
-  border-radius: 14px;
-  background: var(--card);
-  overflow: hidden;
-  box-shadow: var(--shadow-card);
-}
-.table-head,
-.row {
-  display: grid;
-  grid-template-columns: 30px minmax(0, 1fr) 96px 96px 18px;
-  align-items: center;
-  gap: 10px;
-}
-.table-head {
-  flex: none;
-  min-height: 36px;
-  padding: 0 14px;
-  border-bottom: 1px solid color-mix(in oklab, var(--border) 70%, transparent);
-  color: var(--muted-foreground);
-  font-size: 0.6875rem;
-  font-weight: 650;
-  letter-spacing: 0.02em;
-}
-.table-body {
-  flex: 1;
-  min-height: 0;
   overflow: auto;
-  padding: 6px;
+  padding-bottom: 20px;
 }
-.row {
-  width: 100%;
-  min-height: 56px;
+.log section + section {
+  margin-top: 18px;
+}
+.log h2 {
+  position: sticky;
+  z-index: 1;
+  top: 0;
   margin: 0;
-  padding: 8px 10px;
-  border: 1px solid transparent;
-  border-radius: 12px;
+  padding: 4px 0 6px;
+  border-bottom: 1px solid var(--border);
+  background: var(--workspace);
+  font-size: 0.9375rem;
+}
+.entry {
+  display: grid;
+  width: 100%;
+  min-height: 48px;
+  grid-template-columns: 74px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 10px 6px 0;
+  border: 0;
+  border-bottom: 1px solid color-mix(in oklab, var(--border) 60%, transparent);
   background: transparent;
   color: inherit;
   text-align: left;
   cursor: pointer;
 }
-.row:hover {
+.entry:hover {
   background: var(--surface-soft);
-  border-color: color-mix(in oklab, var(--border) 55%, transparent);
 }
-.row-icon {
-  display: grid;
-  width: 30px;
-  height: 30px;
-  place-items: center;
-  border-radius: 9px;
-  background: color-mix(in oklab, var(--primary) 12%, transparent);
-  color: var(--primary);
+.entry time {
+  color: var(--muted-foreground);
+  font-size: 0.9375rem;
 }
-.row-icon[data-category='power'],
-.row-icon[data-category='memoryCleaner'] {
-  background: color-mix(in oklab, var(--warning) 16%, transparent);
-  color: var(--warning);
-}
-.row-main {
+.entry-copy {
   min-width: 0;
 }
-.row-title {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-.row-title strong {
-  font-size: 0.8125rem;
-  font-weight: 650;
-}
-.row-main small {
+.entry-copy strong {
   display: block;
-  margin-top: 2px;
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+.entry-copy small {
+  display: block;
   overflow: hidden;
   color: var(--muted-foreground);
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.warn,
-.muted-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 7px;
-  border-radius: 999px;
-  font-size: 0.625rem;
-  font-style: normal;
-  font-weight: 650;
-}
-.warn {
-  background: color-mix(in oklab, var(--warning) 16%, transparent);
-  color: var(--warning);
-}
-.muted-pill {
-  background: var(--surface-soft);
-  color: var(--muted-foreground);
-}
-.num {
+.freed {
+  min-width: 82px;
+  grid-column: 4;
+  font-size: 0.9375rem;
   text-align: right;
-  font-size: 0.8125rem;
-  font-variant-numeric: tabular-nums;
 }
-.chevron {
+.facts {
   display: grid;
-  place-items: center;
-  color: var(--muted-foreground);
-}
-
-.detail-root {
-  position: fixed;
-  inset: 0;
-  z-index: 90;
-  display: grid;
-  place-items: center;
-  padding: 24px;
-}
-.detail-overlay {
-  position: absolute;
-  inset: 0;
-  background: rgb(0 0 0 / 28%);
-}
-.detail-panel {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  width: min(640px, 100%);
-  max-height: min(780px, 92vh);
-  flex-direction: column;
-  overflow: hidden;
-  border: 1px solid color-mix(in oklab, var(--border) 70%, transparent);
-  border-radius: 16px;
-  background: var(--card);
-  box-shadow: var(--shadow-card);
-}
-.detail-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 18px 18px 10px;
-}
-.detail-header h2 {
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px 20px;
   margin: 0;
-  font-size: 1.125rem;
-  font-weight: 700;
-  letter-spacing: -0.03em;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border);
 }
-.detail-header p {
-  margin: 4px 0 0;
-  color: var(--muted-foreground);
-  font-size: 0.8125rem;
-}
-.icon-close {
-  display: grid;
-  width: 32px;
-  height: 32px;
-  place-items: center;
-  border: 0;
-  border-radius: 10px;
-  background: transparent;
-  color: var(--muted-foreground);
-  cursor: pointer;
-}
-.icon-close:hover {
-  background: var(--surface-soft);
-  color: var(--foreground);
-}
-.metrics {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
-  padding: 0 18px 12px;
-}
-.metric {
-  padding: 10px 12px;
-  border-radius: 12px;
-  background: var(--surface-soft);
-}
-.metric small {
-  display: block;
-  color: var(--muted-foreground);
-  font-size: 0.6875rem;
-  font-weight: 650;
-}
-.metric strong {
-  display: block;
-  margin-top: 4px;
-  font-size: 1rem;
-  font-variant-numeric: tabular-nums;
-}
-.meta {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 0 18px 12px;
+.facts dt {
   color: var(--muted-foreground);
   font-size: 0.75rem;
 }
-.detail-list {
-  min-height: 0;
-  flex: 1;
-  margin: 0 18px;
-  padding: 12px;
-  overflow: auto;
-  border: 1px solid color-mix(in oklab, var(--border) 70%, transparent);
-  border-radius: 12px;
-}
-.detail-list header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 10px;
-}
-.outcome {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  color: var(--primary);
-  font-size: 0.75rem;
-  font-weight: 650;
-}
-.outcome[data-outcome='cancelled'],
-.outcome[data-outcome='failed'] {
-  color: var(--warning);
-}
-.detail-list ul {
+.facts dd {
   margin: 0;
-  padding-left: 18px;
-  color: var(--muted-foreground);
-  font-size: 0.8125rem;
-  line-height: 1.45;
+  font-size: 1.0625rem;
 }
-.detail-list .muted {
+.lines {
   margin: 0;
-  color: var(--muted-foreground);
-  font-size: 0.8125rem;
-}
-.detail-footer {
-  display: flex;
-  justify-content: flex-end;
-  padding: 14px 18px 18px;
-}
-
-@media (max-width: 720px) {
-  .table-head,
-  .row {
-    grid-template-columns: 30px minmax(0, 1fr) 18px;
-  }
-  .table-head .num,
-  .row .num {
-    display: none;
-  }
-  .metrics {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+  padding: 12px 0 0;
+  line-height: 1.6;
+  list-style: none;
+  overflow-wrap: anywhere;
 }
 </style>

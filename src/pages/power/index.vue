@@ -1,45 +1,82 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref } from 'vue';
+import type { Component } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { Moon, Power, RotateCcw, Lock, LogOut, Bed, Timer } from '@lucide/vue';
+import { Bed, Lock, LogOut, Moon, Power, RotateCcw } from '@lucide/vue';
 import PtPageShell from '@/components/custom/pt-page-shell.vue';
 import PtConfirmDialog from '@/components/custom/pt-confirm-dialog.vue';
 import type { PowerAction } from '@/lib/models/actions';
 import { usePowerStore } from '@/stores/power-store';
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
 const store = usePowerStore();
 const amount = ref(30);
 const unit = ref<'minutes' | 'hours'>('minutes');
 const confirmOpen = ref(false);
 const pendingAction = ref<PowerAction | 'schedule' | null>(null);
 
-const actions: { id: PowerAction; labelKey: string; needsConfirm: boolean; icon: unknown }[] = [
-  { id: 'shutdown', labelKey: 'power.shutdown', needsConfirm: true, icon: Power },
-  { id: 'restart', labelKey: 'power.restart', needsConfirm: true, icon: RotateCcw },
-  { id: 'sleep', labelKey: 'power.sleep', needsConfirm: false, icon: Moon },
-  { id: 'hibernate', labelKey: 'power.hibernate', needsConfirm: false, icon: Bed },
-  { id: 'lock', labelKey: 'power.lock', needsConfirm: false, icon: Lock },
-  { id: 'signOut', labelKey: 'power.signOut', needsConfirm: true, icon: LogOut },
+const actions: { id: PowerAction; needsConfirm: boolean; icon: Component }[] = [
+  { id: 'shutdown', needsConfirm: true, icon: Power },
+  { id: 'restart', needsConfirm: true, icon: RotateCcw },
+  { id: 'sleep', needsConfirm: false, icon: Moon },
+  { id: 'hibernate', needsConfirm: false, icon: Bed },
+  { id: 'lock', needsConfirm: false, icon: Lock },
+  { id: 'signOut', needsConfirm: true, icon: LogOut },
 ];
 
-const confirmMessage = computed(() => {
-  if (pendingAction.value === 'schedule') {
-    return t('power.confirmSchedule', { value: amount.value, unit: t(`power.${unit.value}`) });
-  }
-  if (pendingAction.value === 'shutdown') return t('power.confirmShutdown');
-  if (pendingAction.value === 'restart') return t('power.confirmRestart');
-  if (pendingAction.value === 'signOut') return t('power.confirmSignOut');
-  return '';
+/** Core accepts up to 24 hours, whichever unit is chosen. */
+const maxAmount = computed(() => (unit.value === 'hours' ? 24 : 1440));
+const delaySeconds = computed(() => {
+  const value = Math.min(maxAmount.value, Math.max(1, Math.round(Number(amount.value)) || 1));
+  return unit.value === 'hours' ? value * 3600 : value * 60;
 });
 
-const confirmTitle = computed(() => {
-  if (pendingAction.value === 'schedule') return t('power.scheduleTitle');
-  return t('power.title');
-});
-
+/* The clock time the PC goes off is what the user plans around, so it is always shown. */
+const nowMs = ref(Date.now());
+let clock: number | null = null;
 onMounted(() => {
   store.ensureCountdown();
+  clock = window.setInterval(() => (nowMs.value = Date.now()), 5000);
+});
+onUnmounted(() => {
+  if (clock != null) window.clearInterval(clock);
+});
+
+function clockTime(ms: number): string {
+  const time = new Intl.DateTimeFormat(locale.value || undefined, { timeStyle: 'short' }).format(new Date(ms));
+  const sameDay = new Date(ms).toDateString() === new Date(nowMs.value).toDateString();
+  return sameDay ? time : t('power.tomorrowAt', { time });
+}
+const plannedTime = computed(() => clockTime(nowMs.value + delaySeconds.value * 1000));
+const activeTime = computed(() => (store.deadline ? clockTime(store.deadline) : ''));
+
+const confirmText = computed(() => {
+  switch (pendingAction.value) {
+    case 'schedule':
+      return {
+        title: t('power.confirm.scheduleTitle', { time: plannedTime.value }),
+        message: t('power.confirm.scheduleBody'),
+        action: t('power.schedule'),
+      };
+    case 'restart':
+      return {
+        title: t('power.confirm.restartTitle'),
+        message: t('power.confirm.forcedBody'),
+        action: t('power.actions.restart'),
+      };
+    case 'signOut':
+      return {
+        title: t('power.confirm.signOutTitle'),
+        message: t('power.confirm.signOutBody'),
+        action: t('power.actions.signOut'),
+      };
+    default:
+      return {
+        title: t('power.confirm.shutdownTitle'),
+        message: t('power.confirm.forcedBody'),
+        action: t('power.actions.shutdown'),
+      };
+  }
 });
 
 function clickAction(action: PowerAction, needsConfirm: boolean) {
@@ -52,143 +89,102 @@ function clickAction(action: PowerAction, needsConfirm: boolean) {
 }
 
 function clickSchedule() {
+  clampAmount();
   pendingAction.value = 'schedule';
   confirmOpen.value = true;
 }
 
 function onConfirm() {
   if (pendingAction.value === 'schedule') {
-    clampAmount();
-    const seconds = unit.value === 'hours' ? amount.value * 3600 : amount.value * 60;
-    void store.schedule(seconds);
+    void store.schedule(delaySeconds.value);
   } else if (pendingAction.value) {
     void store.execute(pendingAction.value);
   }
-  pendingAction.value = null;
 }
 
 function formatCountdown(total: number) {
+  const pad = (n: number) => n.toString().padStart(2, '0');
   const h = Math.floor(total / 3600);
   const m = Math.floor((total % 3600) / 60);
   const s = total % 60;
-  if (h > 0) {
-    return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}:${s
-      .toString()
-      .padStart(2, '0')}`;
-  }
-  return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
 }
 
 function clampAmount() {
-  if (!Number.isFinite(amount.value) || amount.value < 1) amount.value = 1;
-  if (amount.value > 1440) amount.value = 1440;
+  const value = Math.round(Number(amount.value));
+  amount.value = Number.isFinite(value) ? Math.min(maxAmount.value, Math.max(1, value)) : 1;
+}
+
+function setUnit(next: 'minutes' | 'hours') {
+  unit.value = next;
+  clampAmount();
 }
 </script>
 
 <template>
-  <PtPageShell :title="t('power.title')" :subtitle="t('power.subtitle')">
-    <div class="grid">
+  <PtPageShell :title="t('power.title')">
+    <div class="actions pt-panel">
       <button
         v-for="action in actions"
         :key="action.id"
         type="button"
-        class="card-btn"
+        class="action"
         :disabled="store.busy"
         @click="clickAction(action.id, action.needsConfirm)"
       >
-        <span class="card-icon" aria-hidden="true">
-          <component :is="action.icon" :size="18" :stroke-width="1.9" />
-        </span>
-        {{ t(action.labelKey) }}
+        <component :is="action.icon" :size="22" :stroke-width="1.6" aria-hidden="true" />
+        {{ t(`power.actions.${action.id}`) }}
       </button>
     </div>
 
-    <section class="schedule-card" :class="{ active: store.hasActiveSchedule }">
-      <header class="schedule-head">
-        <div class="schedule-icon" aria-hidden="true">
-          <Timer :size="18" :stroke-width="1.9" />
+    <section class="timer pt-panel" :data-active="store.hasActiveSchedule">
+      <template v-if="store.hasActiveSchedule">
+        <div class="countdown" role="timer" :aria-label="t('power.activeTitle', { time: activeTime })">
+          <strong class="pt-figure">{{ formatCountdown(store.countdownSeconds) }}</strong>
+          <span>{{ t('power.activeTitle', { time: activeTime }) }}</span>
         </div>
-        <div class="schedule-copy">
-          <h2>
-            {{
-              store.hasActiveSchedule
-                ? t('power.activeTitle')
-                : t('power.scheduleTitle')
-            }}
-          </h2>
-          <p>
-            {{
-              store.hasActiveSchedule
-                ? t('power.activeBody')
-                : t('power.scheduleBody')
-            }}
-          </p>
-        </div>
-      </header>
-
-      <div v-if="store.hasActiveSchedule" class="countdown" role="status" aria-live="polite">
-        <div class="countdown-main">
-          <small>{{ t('power.activeLabel') }}</small>
-          <strong>{{ formatCountdown(store.countdownSeconds) }}</strong>
-        </div>
-        <button
-          type="button"
-          class="pt-btn pt-btn-danger cancel-btn"
-          :disabled="store.busy"
-          @click="store.cancelSchedule()"
-        >
+        <button type="button" class="pt-btn pt-btn-danger" :disabled="store.busy" @click="store.cancelSchedule()">
           {{ t('power.cancelSchedule') }}
         </button>
-      </div>
+      </template>
 
-      <div v-else class="schedule-toolbar">
-        <label class="field">
-          <span>{{ t('power.delay') }}</span>
+      <template v-else>
+        <div class="timer-form">
+          <h2 class="pt-section-title">{{ t('power.scheduleTitle') }}</h2>
           <input
             v-model.number="amount"
-            class="amount"
+            class="amount pt-figure"
             type="number"
             min="1"
-            max="1440"
-            @blur="clampAmount"
+            :max="maxAmount"
+            :aria-label="t('power.delay')"
+            @change="clampAmount"
           />
-        </label>
-
-        <div class="unit-toggle" role="group" :aria-label="t('power.delay')">
-          <button
-            type="button"
-            :class="{ active: unit === 'minutes' }"
-            @click="unit = 'minutes'"
-          >
-            {{ t('power.minutes') }}
-          </button>
-          <button
-            type="button"
-            :class="{ active: unit === 'hours' }"
-            @click="unit = 'hours'"
-          >
-            {{ t('power.hours') }}
-          </button>
+          <div class="pt-segment" role="group" :aria-label="t('power.unit')">
+            <button
+              v-for="id in ['minutes', 'hours'] as const"
+              :key="id"
+              type="button"
+              :data-active="unit === id"
+              :aria-pressed="unit === id"
+              @click="setUnit(id)"
+            >
+              {{ t(`power.${id}`) }}
+            </button>
+          </div>
+          <span class="planned">{{ t('power.plannedAt', { time: plannedTime }) }}</span>
         </div>
-
-        <button
-          type="button"
-          class="pt-btn pt-btn-primary schedule-submit"
-          :disabled="store.busy"
-          @click="clickSchedule"
-        >
+        <button type="button" class="pt-btn pt-btn-primary" :disabled="store.busy" @click="clickSchedule">
           {{ t('power.schedule') }}
         </button>
-      </div>
+      </template>
     </section>
 
     <PtConfirmDialog
       v-model:open="confirmOpen"
-      :title="confirmTitle"
-      :message="confirmMessage"
-      :confirm-text="
-        pendingAction === 'schedule' ? t('power.scheduleConfirm') : t('common.confirm')
-      "
+      :title="confirmText.title"
+      :message="confirmText.message"
+      :confirm-text="confirmText.action"
       destructive
       @confirm="onConfirm"
     />
@@ -196,232 +192,114 @@ function clampAmount() {
 </template>
 
 <style scoped>
-.grid {
+/* Six keys on one strip, split by hairlines. */
+.actions {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-}
-.card-btn {
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 12px;
-  min-height: 56px;
-  border: 1px solid color-mix(in oklab, var(--border) 80%, transparent);
-  border-radius: 14px;
-  background: var(--card);
-  color: var(--foreground);
-  padding: 12px 14px;
-  font-size: 0.875rem;
-  font-weight: 600;
-  cursor: pointer;
-  box-shadow: var(--shadow-card);
-  transition:
-    background-color 0.16s ease,
-    border-color 0.16s ease;
-}
-.card-btn:hover:not(:disabled) {
-  background: var(--surface-soft);
-  border-color: color-mix(in oklab, var(--border) 60%, transparent);
-}
-.card-btn:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-.card-icon {
-  display: grid;
-  width: 34px;
-  height: 34px;
   flex: none;
-  place-items: center;
-  border-radius: 10px;
-  background: color-mix(in oklab, var(--primary) 12%, transparent);
-  color: var(--primary);
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  overflow: hidden;
 }
-
-.schedule-card {
+.action {
   display: flex;
+  min-height: 104px;
   flex-direction: column;
-  gap: 14px;
-  margin-top: 2px;
-  padding: 16px 18px;
-  border: 1px solid color-mix(in oklab, var(--border) 80%, transparent);
-  border-radius: 14px;
-  background: var(--card);
-  box-shadow: var(--shadow-card);
-}
-.schedule-card.active {
-  border-color: color-mix(in oklab, var(--warning) 55%, var(--border));
-  background: color-mix(in oklab, var(--warning) 6%, var(--card));
-}
-.schedule-head {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-}
-.schedule-icon {
-  display: grid;
-  width: 36px;
-  height: 36px;
-  flex: none;
-  place-items: center;
-  border-radius: 10px;
-  background: color-mix(in oklab, var(--warning) 14%, transparent);
-  color: var(--warning);
-}
-.schedule-copy h2 {
-  margin: 0;
-  font-size: 0.9375rem;
-  font-weight: 650;
-  letter-spacing: -0.02em;
-}
-.schedule-copy p {
-  margin: 3px 0 0;
-  color: var(--muted-foreground);
-  font-size: 0.75rem;
-  line-height: 1.4;
-}
-
-.countdown {
-  display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  padding: 16px 16px;
-  border-radius: 14px;
-  border: 1px solid color-mix(in oklab, var(--warning) 35%, var(--border));
-  background: color-mix(in oklab, var(--warning) 10%, var(--card));
-}
-.countdown-main {
-  min-width: 0;
-}
-.countdown small {
-  display: block;
-  color: var(--warning);
-  font-size: 0.75rem;
-  font-weight: 700;
-  letter-spacing: 0.02em;
-  text-transform: uppercase;
-}
-.countdown strong {
-  display: block;
-  margin-top: 4px;
-  font-size: 2rem;
-  font-weight: 750;
-  letter-spacing: -0.04em;
-  font-variant-numeric: tabular-nums;
-  color: var(--foreground);
-  line-height: 1.1;
-}
-.cancel-btn {
-  flex: none;
-  min-height: 44px;
-  padding-inline: 16px;
-}
-
-.schedule-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
+  justify-content: center;
   gap: 10px;
-}
-.field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 96px;
-}
-.field > span {
-  color: var(--muted-foreground);
-  font-size: 0.6875rem;
-  font-weight: 650;
-  letter-spacing: 0.01em;
-}
-.amount {
-  box-sizing: border-box;
-  width: 96px;
-  height: 40px;
-  min-height: 40px;
-  padding: 0 12px;
-  border: 1px solid color-mix(in oklab, var(--border) 85%, transparent);
-  border-radius: 12px;
-  background: var(--card);
-  color: var(--foreground);
-  font-size: 0.875rem;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  outline: none;
-}
-.amount:focus {
-  border-color: color-mix(in oklab, var(--primary) 55%, var(--border));
-  box-shadow: 0 0 0 3px color-mix(in oklab, var(--primary) 16%, transparent);
-}
-.amount::-webkit-outer-spin-button,
-.amount::-webkit-inner-spin-button {
-  opacity: 0.55;
-}
-
-.unit-toggle {
-  display: inline-grid;
-  grid-template-columns: 1fr 1fr;
-  height: 40px;
-  min-height: 40px;
-  padding: 3px;
-  border: 1px solid color-mix(in oklab, var(--border) 85%, transparent);
-  border-radius: 12px;
-  background: var(--surface-soft);
-}
-.unit-toggle button {
-  min-width: 88px;
-  height: 100%;
   border: 0;
-  border-radius: 9px;
+  border-left: 1px solid var(--border);
   background: transparent;
-  color: var(--muted-foreground);
+  color: var(--foreground);
+  font: inherit;
   font-size: 0.8125rem;
   font-weight: 600;
   cursor: pointer;
 }
-.unit-toggle button.active {
+.action:first-child {
+  border-left: 0;
+}
+.action svg {
+  color: var(--muted-foreground);
+}
+.action:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--primary) 9%, transparent);
+  color: var(--primary);
+}
+.action:hover:not(:disabled) svg {
+  color: var(--primary);
+}
+.action:focus-visible {
+  outline-offset: -3px;
+}
+.action:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.timer {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  min-height: 72px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 20px;
+  padding: 14px;
+}
+.timer[data-active='true'] {
+  border-color: var(--reclaim);
+}
+.timer-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 10px 12px;
+}
+.timer-form .pt-section-title {
+  margin-right: 4px;
+}
+.amount {
+  width: 76px;
+  height: 34px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
   background: var(--card);
   color: var(--foreground);
-  box-shadow: 0 1px 2px color-mix(in oklab, var(--foreground) 8%, transparent);
+  font-size: 1.0625rem;
+  text-align: center;
 }
-.unit-toggle button:hover:not(.active) {
-  color: var(--foreground);
+.amount:focus {
+  border-color: var(--primary);
+  outline: none;
 }
-
-.schedule-submit {
-  margin-inline-start: auto;
+.planned {
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
 }
-
-@media (max-width: 720px) {
-  .grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+.countdown {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 16px;
+}
+.countdown strong {
+  font-size: 2.25rem;
+  line-height: 1;
+}
+.countdown span {
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+}
+@media (max-width: 820px) {
+  .actions {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
-  .schedule-toolbar {
-    align-items: stretch;
+  .action:nth-child(4) {
+    border-left: 0;
   }
-  .field {
-    flex: 1;
-    min-width: 0;
-  }
-  .amount {
-    width: 100%;
-  }
-  .unit-toggle {
-    width: 100%;
-  }
-  .schedule-submit {
-    width: 100%;
-    margin-inline-start: 0;
-  }
-  .countdown {
-    flex-direction: column;
-    align-items: stretch;
-  }
-  .cancel-btn {
-    width: 100%;
+  .action:nth-child(n + 4) {
+    border-top: 1px solid var(--border);
   }
 }
 </style>

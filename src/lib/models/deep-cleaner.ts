@@ -125,7 +125,7 @@ export function ruleDetail(rule: DeepCleanupRule, t: Translate): string {
   const parts: string[] = [];
   if (rule.pathHint) parts.push(rule.pathHint);
   if (rule.artifacts?.length) parts.push(rule.artifacts.join(', '));
-  return parts.length ? parts.join(' · ') : t(rule.detailKey);
+  return parts.length ? parts.join(', ') : t(rule.detailKey);
 }
 
 export interface RunningProcessGroup {

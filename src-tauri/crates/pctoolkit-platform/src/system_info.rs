@@ -187,14 +187,7 @@ pub fn load_system_information_with_progress(
         "Unknown".into()
     };
 
-    // L1 is rarely exposed cleanly via CIM; report L2/L3 and estimate L1 when missing.
-    let l1 = if cores > 0 { cores * 64 } else { 0 };
-    let cpu_cache = format!(
-        "L1 - {} | L2 - {} | L3 - {}",
-        format_cache_kb(l1),
-        format_cache_kb(facts.cpu_l2_kb),
-        format_cache_kb(facts.cpu_l3_kb)
-    );
+    let cpu_cache = cache_text(facts.cpu_l2_kb, facts.cpu_l3_kb);
 
     let ram_name = if facts.ram_names.is_empty() {
         "Unknown".into()
@@ -260,7 +253,7 @@ pub fn load_system_information_with_progress(
         ram_type: non_empty(&facts.ram_type).unwrap_or_else(|| "Unknown".into()),
         ram_speed: non_empty(&facts.ram_speed).unwrap_or_else(|| "Unknown".into()),
         ram_slots_used: if facts.ram_slots_used > 0 {
-            format!("{} slot(s) used", facts.ram_slots_used)
+            slots_text(facts.ram_slots_used, facts.memory_slots_total)
         } else {
             "Unknown".into()
         },
@@ -326,152 +319,117 @@ pub fn load_system_information_with_progress(
     Ok(info)
 }
 
+/// Plain-text report for the clipboard. Fields Windows did not report are left out.
 fn build_copy_text(info: &SystemInformation) -> String {
-    let mem_total = info.memory_total as f64 / 1e9;
-    let mem_used = info.memory_used as f64 / 1e9;
-    let mem_avail = info.memory_available as f64 / 1e9;
-    let disk_total = info.disk_total as f64 / 1e9;
-    let disk_used = info.disk_used as f64 / 1e9;
-    let disk_free = info.disk_free as f64 / 1e9;
-
-    let gpu_mem = match (info.gpu_memory_used, info.gpu_memory_total) {
-        (Some(u), Some(t)) if t > 0 => format!("{:.1} / {:.1} GB", u as f64 / 1e9, t as f64 / 1e9),
-        _ => "N/A".into(),
+    fn missing(value: &str) -> bool {
+        matches!(value.trim(), "" | "Unknown" | "N/A" | "Not reported by Windows" | "Unknown CPU")
+    }
+    // Binary units, like the app and Windows itself.
+    fn gb(bytes: u64) -> String {
+        format!("{:.1} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+    }
+    let mut text = String::from("PC Toolkit Pro system report\n");
+    let mut section = |title: &str, rows: Vec<(String, String)>| {
+        let rows: Vec<_> = rows.into_iter().filter(|(_, value)| !missing(value)).collect();
+        if rows.is_empty() {
+            return;
+        }
+        text.push_str(&format!("\n{title}\n"));
+        for (label, value) in rows {
+            text.push_str(&format!("  {label}: {value}\n"));
+        }
     };
-    let gpu_temp = info
-        .gpu_temperature
-        .map(|t| format!("{t:.0}°C"))
-        .unwrap_or_else(|| "N/A".into());
+    let row = |label: &str, value: &str| (label.to_string(), value.trim().to_string());
+    let numbered = |label: &str, values: &[String]| {
+        values
+            .iter()
+            .enumerate()
+            .map(|(i, value)| match values.len() {
+                1 => (label.to_string(), value.clone()),
+                _ => (format!("{label} {}", i + 1), value.clone()),
+            })
+            .collect::<Vec<_>>()
+    };
 
-    let mut storage_block = String::new();
-    if info.storage_devices.is_empty() {
-        storage_block.push_str("None reported\n");
-    } else {
-        storage_block.push_str(&format!(
-            "Total Storage Devices: {}\n",
-            info.storage_devices.len()
-        ));
-        for (i, s) in info.storage_devices.iter().enumerate() {
-            storage_block.push_str(&format!("Storage {}: {}\n", i + 1, s));
+    section(
+        "Windows",
+        vec![
+            row("Edition", &info.os_edition),
+            row("Version", &info.os_version),
+            row("Build", &info.os_build),
+            row("Experience pack", &info.os_experience),
+            row("Computer name", &info.hostname),
+            row("Account", &info.username),
+            row("PC model", &info.system_model),
+            row("Running for", &info.uptime),
+        ],
+    );
+    section(
+        "Processor",
+        vec![
+            row("Name", &info.cpu_name),
+            row("Cores", &format!("{} cores, {} threads", info.cpu_cores, info.cpu_threads)),
+            row("Speed", &info.cpu_frequency),
+            row("Cache", &info.cpu_cache),
+            row("Socket", &info.cpu_socket),
+            row("Load", &format!("{:.0}%", info.cpu_usage)),
+        ],
+    );
+    section(
+        "Memory",
+        vec![
+            row("Installed", &gb(info.memory_total)),
+            row("In use", &gb(info.memory_used)),
+            row("Available", &gb(info.memory_available)),
+            row("Module", &info.ram_name),
+            row("Type", &info.ram_type),
+            row("Speed", &info.ram_speed),
+            row("Slots used", &info.ram_slots_used),
+            row("Board maximum", &info.max_memory_capacity),
+        ],
+    );
+    let mut graphics = vec![row("Name", &info.gpu_name)];
+    if let (Some(used), Some(total)) = (info.gpu_memory_used, info.gpu_memory_total) {
+        if total > 0 {
+            graphics.push(row("Video memory", &format!("{} of {}", gb(used), gb(total))));
         }
     }
-
-    let mut monitor_block = String::new();
-    monitor_block.push_str(&format!("Monitor Count: {}\n", info.monitors.len()));
-    for (i, m) in info.monitors.iter().enumerate() {
-        monitor_block.push_str(&format!("Monitor {}: {}\n", i + 1, m));
+    if let Some(temperature) = info.gpu_temperature {
+        graphics.push(row("Temperature", &format!("{temperature:.0} °C")));
     }
-
-    let battery_block = if info.batteries.is_empty() {
-        "None reported".to_string()
-    } else {
-        info.batteries.join("\n")
-    };
-
-    format!(
-        "PC Toolkit Pro — System Information\n\
-         ================================\n\n\
-         Processor Information:\n\
-         ----------------------\n\
-         Processor: {cpu}\n\
-         Cores/Threads: {cores} cores, {threads} threads\n\
-         Frequency: {freq}\n\
-         Cache: {cache}\n\
-         Sockets: {socket}\n\
-         Usage: {cpu_usage:.1}%\n\n\
-         Local Disk (C:) Information:\n\
-         ----------------------\n\
-         Storage Device: {disk_dev}\n\
-         Storage Type: {disk_type}\n\
-         Local Disk (C:) Total: {disk_used:.1} GB / {disk_total:.1} GB\n\
-         Local Disk (C:) Free: {disk_free:.1} GB\n\
-         Local Disk (C:) Usage: {disk_pct:.1}%\n\n\
-         Memory Information:\n\
-         ----------------------\n\
-         Ram Total: {mem_total:.1} GB\n\
-         Ram Used: {mem_used:.1} GB\n\
-         Ram Available: {mem_avail:.1} GB\n\
-         RAM Name: {ram_name}\n\
-         RAM Type: {ram_type}\n\
-         RAM Speed: {ram_speed}\n\
-         RAM Slots: {ram_slots}\n\n\
-         Storage Information:\n\
-         ----------------------\n\
-         {storage_block}\n\
-         Graphics Information:\n\
-         ----------------------\n\
-         GPU: {gpu}\n\
-         GPU Memory: {gpu_mem}\n\
-         GPU Temperature: {gpu_temp}\n\n\
-         Monitor Information:\n\
-         ----------------------\n\
-         {monitor_block}\n\
-         Motherboard Information:\n\
-         ----------------------\n\
-         Product: {board_product}\n\
-         Manufacturer: {board_mfr}\n\
-         Version: {board_ver}\n\
-         Chipset: {chipset}\n\
-         BIOS Version: {bios_ver}\n\
-         BIOS Manufacturer: {bios_mfr}\n\
-         BIOS Date: {bios_date}\n\
-         System Model: {sys_model}\n\
-         Total Memory Slots: {mem_slots}\n\
-         Max Memory Capacity: {max_mem}\n\
-         Memory Slots Used: {ram_used_count}\n\n\
-         Power Supply Information:\n\
-         ----------------------\n\
-         Power Supply: {psu}\n\
-         Power Plan: {plan}\n\
-         AC Line: {ac}\n\
-         Battery: {battery}\n\n\
-         Operating System Information:\n\
-         ----------------------\n\
-         Device Name: {host}\n\
-         User: {user}\n\
-         Operating System: {os}\n\
-         OS Version: {os_ver}\n\
-         OS Build: {os_build}\n\
-         OS Experience: {os_exp}\n\
-         Uptime: {uptime}\n",
-        cpu = info.cpu_name,
-        cores = info.cpu_cores,
-        threads = info.cpu_threads,
-        freq = info.cpu_frequency,
-        cache = info.cpu_cache,
-        socket = info.cpu_socket,
-        cpu_usage = info.cpu_usage,
-        disk_dev = info.disk_device,
-        disk_type = info.disk_type,
-        disk_pct = info.disk_percent,
-        ram_name = info.ram_name,
-        ram_type = info.ram_type,
-        ram_speed = info.ram_speed,
-        ram_slots = info.ram_slots_used,
-        gpu = info.gpu_name,
-        board_product = info.motherboard_product,
-        board_mfr = info.motherboard_manufacturer,
-        board_ver = info.motherboard_version,
-        chipset = info.chipset,
-        bios_ver = info.bios_version,
-        bios_mfr = info.bios_manufacturer,
-        bios_date = info.bios_date,
-        sys_model = info.system_model,
-        mem_slots = info.memory_slots_total,
-        max_mem = info.max_memory_capacity,
-        ram_used_count = info.ram_slots_used,
-        psu = info.power_supply_name,
-        plan = info.power_plan,
-        ac = info.ac_line_status,
-        battery = battery_block,
-        host = info.hostname,
-        user = info.username,
-        os = info.os_edition,
-        os_ver = info.os_version,
-        os_build = info.os_build,
-        os_exp = info.os_experience,
-        uptime = info.uptime,
-    )
+    graphics.extend(numbered("Display", &info.monitors));
+    section("Graphics", graphics);
+    let mut storage = vec![
+        row("System disk", &info.disk_device),
+        row("Type", &info.disk_type),
+        row(
+            "In use",
+            &format!("{} of {} ({:.0}%)", gb(info.disk_used), gb(info.disk_total), info.disk_percent),
+        ),
+        row("Free", &gb(info.disk_free)),
+    ];
+    storage.extend(numbered("Drive", &info.storage_devices));
+    section("Storage", storage);
+    section(
+        "Motherboard",
+        vec![
+            row("Product", &info.motherboard_product),
+            row("Maker", &info.motherboard_manufacturer),
+            row("Revision", &info.motherboard_version),
+            row("Chipset", &info.chipset),
+            row("BIOS", &info.bios_version),
+            row("BIOS maker", &info.bios_manufacturer),
+            row("BIOS date", &info.bios_date),
+        ],
+    );
+    let mut power = vec![
+        row("Power supply", &info.power_supply_name),
+        row("Power plan", &info.power_plan),
+        row("Mains power", &info.ac_line_status),
+    ];
+    power.extend(numbered("Battery", &info.batteries));
+    section("Power", power);
+    text
 }
 
 fn query_hw_facts() -> Option<HwFacts> {
@@ -687,18 +645,37 @@ fn format_uptime(seconds: u64) -> String {
 }
 
 fn format_cache_kb(kb: u32) -> String {
-    if kb == 0 {
-        return "N/A".into();
-    }
     if kb >= 1024 {
         let mb = kb as f64 / 1024.0;
-        if mb >= 10.0 {
-            format!("{mb:.1} MB")
+        if mb.fract() < 0.05 {
+            format!("{mb:.0} MB")
         } else {
             format!("{mb:.1} MB")
         }
     } else {
         format!("{kb} KB")
+    }
+}
+
+/// Only what Windows reports. CIM has no L1 size, and a guessed figure would read as a fact.
+fn cache_text(l2_kb: u32, l3_kb: u32) -> String {
+    let parts: Vec<String> = [("L2", l2_kb), ("L3", l3_kb)]
+        .into_iter()
+        .filter(|(_, kb)| *kb > 0)
+        .map(|(level, kb)| format!("{level} {}", format_cache_kb(kb)))
+        .collect();
+    if parts.is_empty() {
+        "Unknown".into()
+    } else {
+        parts.join(", ")
+    }
+}
+
+fn slots_text(used: u32, total: u32) -> String {
+    if total >= used {
+        format!("{used} of {total}")
+    } else {
+        used.to_string()
     }
 }
 
@@ -724,5 +701,24 @@ fn query_ps(expression: &str) -> Option<String> {
         None
     } else {
         Some(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cache_names_only_reported_levels() {
+        assert_eq!(cache_text(4096, 32768), "L2 4 MB, L3 32 MB");
+        assert_eq!(cache_text(512, 0), "L2 512 KB");
+        assert_eq!(cache_text(1280, 0), "L2 1.2 MB");
+        assert_eq!(cache_text(0, 0), "Unknown");
+    }
+
+    #[test]
+    fn slots_read_as_used_of_total() {
+        assert_eq!(slots_text(2, 4), "2 of 4");
+        assert_eq!(slots_text(2, 0), "2");
     }
 }

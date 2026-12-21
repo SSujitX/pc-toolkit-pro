@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { Check, History, PackageX, RefreshCw, Search, Trash2 } from '@lucide/vue';
+import { Check, PackageX, Search } from '@lucide/vue';
 import PtPageShell from '@/components/custom/pt-page-shell.vue';
 import PtOperationWorkspace from '@/components/custom/pt-operation-workspace.vue';
 import PtSoftSelect from '@/components/custom/pt-soft-select.vue';
@@ -93,14 +93,14 @@ const listingStats = computed(() => {
     { label: t('uninstaller.listing.found'), value: String(l?.found ?? 0) },
     {
       label: t('uninstaller.listing.checked'),
-      value: l && l.total ? `${l.current} / ${l.total}` : '—',
+      value: l && l.total ? `${l.current} / ${l.total}` : '0',
     },
-    { label: t('uninstaller.dialog.stats.elapsed'), value: secs >= 60 ? `${Math.floor(secs / 60)}m ${secs % 60}s` : `${secs}s` },
+    { label: t('common.elapsed'), value: t('common.elapsedSeconds', { count: secs }) },
   ];
 });
 
 function formatDate(iso: string | null): string {
-  if (!iso) return t('uninstaller.unknownDate');
+  if (!iso) return '';
   try {
     return new Intl.DateTimeFormat(locale.value || undefined, { dateStyle: 'medium' }).format(
       new Date(`${iso}T00:00:00`)
@@ -141,30 +141,21 @@ function onSort(value: string | number) {
 </script>
 
 <template>
-  <PtPageShell :title="t('uninstaller.title')" :subtitle="t('uninstaller.subtitle')" content-mode="workspace">
-    <template #actions>
-      <button
-        v-if="store.view === 'list'"
-        type="button"
-        class="pt-btn"
-        :disabled="store.busy"
-        @click="store.load()"
-      >
-        <RefreshCw :size="14" :stroke-width="2" aria-hidden="true" />
+  <PtPageShell :title="t('uninstaller.title')" content-mode="workspace">
+    <template v-if="store.view === 'list' && !showWorkspace" #actions>
+      <button type="button" class="pt-btn" :disabled="store.busy" @click="store.load()">
         {{ t('uninstaller.refresh') }}
       </button>
     </template>
 
     <PtOperationWorkspace
       v-if="showWorkspace"
-      :status="t('uninstaller.listing.status')"
+      :status="t('uninstaller.loadingTitle')"
       :title="t('uninstaller.loadingTitle')"
       :source-label="listingSourceLabel"
       :source-value="listingSourceValue"
-      :source-icon="PackageX"
       :progress="listingPercent"
       :stats="listingStats"
-      :hint="t('uninstaller.listing.hint')"
       :icon="PackageX"
       :cancellable="false"
     >
@@ -173,7 +164,7 @@ function onSort(value: string | number) {
           <PtProgramIcon :name="item.name" :src="store.icons[item.id] ?? null" :size="20" />
           <span class="feed-name">{{ item.name }}</span>
           <Check v-if="index > 0" :size="13" :stroke-width="2.6" class="feed-ok" aria-hidden="true" />
-          <span v-else class="feed-dot" aria-hidden="true" />
+          <span v-else class="pt-spinner feed-busy" aria-hidden="true" />
         </li>
       </TransitionGroup>
     </PtOperationWorkspace>
@@ -205,7 +196,7 @@ function onSort(value: string | number) {
 
     <div v-else class="programs">
       <div class="toolbar">
-        <label class="search">
+        <label class="pt-search-field">
           <Search :size="15" :stroke-width="2" aria-hidden="true" />
           <input
             v-model="store.query"
@@ -217,132 +208,117 @@ function onSort(value: string | number) {
         <label class="sort">
           <span>{{ t('uninstaller.sortLabel') }}</span>
           <PtSoftSelect
+            class="sort-select"
             :model-value="store.sort"
             :options="sortOptions"
             :aria-label="t('uninstaller.sortLabel')"
             @update:model-value="onSort"
           />
         </label>
+      </div>
+
+      <div class="toolbar">
+        <nav class="pt-filters" role="tablist">
+          <button
+            v-for="filter in PROGRAM_FILTERS"
+            :key="filter"
+            type="button"
+            role="tab"
+            class="pt-filter"
+            :aria-selected="store.filter === filter"
+            @click="store.filter = filter"
+          >
+            {{ t(`uninstaller.filters.${filter}`) }}
+            <span class="pt-filter-count">{{ store.filterCounts[filter] }}</span>
+          </button>
+        </nav>
         <label class="runtimes" :title="t('uninstaller.showRuntimesHint')">
           <input v-model="store.showRuntimes" type="checkbox" />
           {{ t('uninstaller.showRuntimes') }}
         </label>
       </div>
 
-      <nav class="filters" role="tablist">
-        <button
-          v-for="filter in PROGRAM_FILTERS"
-          :key="filter"
-          type="button"
-          role="tab"
-          class="chip"
-          :class="{ active: store.filter === filter }"
-          :aria-selected="store.filter === filter"
-          @click="store.filter = filter"
-        >
-          {{ t(`uninstaller.filters.${filter}`) }}
-          <span class="chip-count">{{ store.filterCounts[filter] }}</span>
-        </button>
-        <span class="filters-total">
-          {{ t('uninstaller.summaryCount', { count: store.filterCounts.all }, store.filterCounts.all) }}
-          · {{ t('uninstaller.summarySize') }} <strong>{{ formatBytes(store.totalBytes) }}</strong>
-        </span>
-      </nav>
-
-      <p v-if="store.storeUnavailable" class="notice">{{ t('uninstaller.storeUnavailable') }}</p>
+      <p v-if="store.storeUnavailable" class="pt-notice" data-tone="warning">
+        {{ t('uninstaller.storeUnavailable') }}
+      </p>
 
       <section v-if="store.removedElsewhere.length" class="removed">
-        <header>
-          <History :size="16" :stroke-width="1.9" aria-hidden="true" />
-          <div>
-            <strong>{{ t('uninstaller.removed.title', { count: store.removedElsewhere.length }, store.removedElsewhere.length) }}</strong>
-            <span>{{ t('uninstaller.removed.body') }}</span>
-          </div>
-        </header>
+        <h2>{{ t('uninstaller.removed.title', { count: store.removedElsewhere.length }, store.removedElsewhere.length) }}</h2>
         <ul>
           <li v-for="item in store.removedElsewhere.slice(0, 5)" :key="item.id">
-            <PtProgramIcon :name="item.name" :size="26" />
-            <span class="removed-copy">
+            <span>
               <strong>{{ item.name }}</strong>
-              <small>{{ [item.publisher, item.version].filter(Boolean).join(' · ') }}</small>
+              <small>{{ [item.publisher, item.version].filter(Boolean).join(', ') }}</small>
             </span>
-            <button type="button" class="text-btn muted" :disabled="store.busy" @click="store.dismissRemoved(item.id)">
-              {{ t('uninstaller.removed.dismiss') }}
-            </button>
-            <button type="button" class="row-btn" :disabled="store.busy" @click="onForce(item.id)">
+            <button type="button" class="pt-link" :disabled="store.busy" @click="onForce(item.id)">
               {{ t('uninstaller.removed.scan') }}
+            </button>
+            <button type="button" class="pt-link quiet" :disabled="store.busy" @click="store.dismissRemoved(item.id)">
+              {{ t('uninstaller.removed.dismiss') }}
             </button>
           </li>
         </ul>
       </section>
 
-      <div class="list-card">
+      <div class="list pt-panel">
         <div class="list-head">
-          <label class="col-check">
-            <input
-              type="checkbox"
-              :checked="visibleAllSelected"
-              :aria-label="t('uninstaller.selectAllVisible')"
-              @change="store.setVisibleSelected(!visibleAllSelected)"
-            />
-          </label>
-          <span class="col-name">{{ t('uninstaller.columns.name') }}</span>
-          <span class="col-size">{{ t('uninstaller.columns.size') }}</span>
-          <span class="col-date">{{ t('uninstaller.columns.installed') }}</span>
-          <span class="col-action" />
+          <input
+            type="checkbox"
+            :checked="visibleAllSelected"
+            :aria-label="t('uninstaller.selectAllVisible')"
+            @change="store.setVisibleSelected(!visibleAllSelected)"
+          />
+          <span>{{ t('uninstaller.summary.total', { count: store.filterCounts.all, size: formatBytes(store.totalBytes) }, store.filterCounts.all) }}</span>
+          <span class="date">{{ t('uninstaller.columns.installed') }}</span>
+          <span class="size">{{ t('uninstaller.columns.size') }}</span>
+          <span />
         </div>
 
-        <ul v-if="store.visiblePrograms.length" class="rows">
+        <ul v-if="store.visiblePrograms.length">
           <li
             v-for="program in store.visiblePrograms"
             :key="program.id"
             class="row"
-            :class="{ selected: store.selectedIdSet.has(program.id) }"
+            :data-selected="store.selectedIdSet.has(program.id)"
           >
-            <label class="col-check">
-              <input
-                type="checkbox"
-                :checked="store.selectedIdSet.has(program.id)"
-                :aria-label="program.name"
-                @change="store.toggleSelected(program.id)"
-              />
-            </label>
-            <div class="col-name name-cell">
+            <input
+              type="checkbox"
+              :checked="store.selectedIdSet.has(program.id)"
+              :aria-label="program.name"
+              @change="store.toggleSelected(program.id)"
+            />
+            <div class="name-cell">
               <PtProgramIcon
                 :name="program.name"
                 :src="store.icons[program.id]"
                 :plated="program.source === 'store'"
-                :size="32"
+                :size="28"
               />
               <span class="name-copy">
                 <span class="name-line">
                   <strong :title="program.name">{{ program.name }}</strong>
-                  <span v-if="program.source === 'store'" class="badge">{{ t('uninstaller.badges.store') }}</span>
-                  <span v-if="program.isRuntime" class="badge">{{ t('uninstaller.badges.runtime') }}</span>
+                  <span v-if="program.source === 'store'" class="pt-tag">{{ t('uninstaller.badges.store') }}</span>
+                  <span v-if="program.isRuntime" class="pt-tag">{{ t('uninstaller.badges.runtime') }}</span>
                   <span
                     v-if="program.machineWide && !store.isAdmin"
-                    class="badge badge-admin"
+                    class="pt-tag"
                     :title="t('uninstaller.badgeHints.admin')"
                   >{{ t('uninstaller.badges.admin') }}</span>
                 </span>
-                <small>{{ [program.publisher, program.version].filter(Boolean).join(' · ') }}</small>
+                <small>{{ [program.publisher, program.version].filter(Boolean).join(', ') }}</small>
               </span>
             </div>
-            <span class="col-size">{{
-              program.sizeBytes ? formatBytes(program.sizeBytes) : t('uninstaller.unknownSize')
-            }}</span>
-            <span class="col-date">{{ formatDate(program.installDate) }}</span>
-            <span class="col-action">
-              <button
-                type="button"
-                class="row-btn"
-                :disabled="store.busy"
-                @click="openConfirm([program])"
-              >
-                <Trash2 :size="14" :stroke-width="1.9" aria-hidden="true" />
-                {{ t('uninstaller.uninstall') }}
-              </button>
-            </span>
+            <span class="date">{{ formatDate(program.installDate) }}</span>
+            <span class="size">{{ program.sizeBytes ? formatBytes(program.sizeBytes) : '' }}</span>
+            <button
+              type="button"
+              class="pt-btn pt-btn-small"
+              :disabled="store.busy"
+              :aria-label="t('uninstaller.uninstallName', { name: program.name })"
+              @click="openConfirm([program])"
+            >
+              {{ t('uninstaller.uninstall') }}
+            </button>
           </li>
         </ul>
 
@@ -353,23 +329,24 @@ function onSort(value: string | number) {
         />
       </div>
 
-      <footer v-if="store.selectedIds.length" class="action-bar">
-        <div class="action-copy">
-          <strong>{{ t('uninstaller.selectedSummary', { count: store.selectedIds.length }, store.selectedIds.length) }}</strong>
-          <span v-if="store.selectedBytes">
-            {{ t('uninstaller.selectedSize') }} <em>{{ formatBytes(store.selectedBytes) }}</em>
-          </span>
-          <button type="button" class="text-btn" @click="store.clearSelection()">
+      <footer v-if="store.selectedIds.length" class="pt-action-bar">
+        <span class="picked">
+          {{
+            store.selectedBytes
+              ? t('uninstaller.selectedSummary', { count: store.selectedIds.length, size: formatBytes(store.selectedBytes) }, store.selectedIds.length)
+              : t('uninstaller.selectedCount', { count: store.selectedIds.length }, store.selectedIds.length)
+          }}
+          <button type="button" class="pt-link" @click="store.clearSelection()">
             {{ t('uninstaller.clearSelection') }}
           </button>
-        </div>
+        </span>
         <button
           type="button"
           class="pt-btn pt-btn-primary"
           :disabled="store.busy"
           @click="openConfirm(store.selectedPrograms)"
         >
-          {{ t('uninstaller.uninstallSelected') }}
+          {{ t('uninstaller.uninstallSelected', { count: store.selectedIds.length }, store.selectedIds.length) }}
         </button>
       </footer>
     </div>
@@ -408,47 +385,40 @@ function onSort(value: string | number) {
 <style scoped>
 .listing-feed {
   display: flex;
+  height: 172px;
   flex-direction: column;
   gap: 2px;
-  height: 172px;
   margin: 12px 0 0;
-  padding: 6px;
+  padding: 8px 0 0;
   overflow: hidden;
+  border-top: 1px solid var(--border);
   list-style: none;
-  border-radius: 12px;
-  background: var(--surface-soft);
 }
 .listing-feed li {
   display: flex;
   min-width: 0;
+  min-height: 26px;
   align-items: center;
   gap: 10px;
-  min-height: 26px;
-  padding: 0 6px;
   font-size: 0.8125rem;
   transition: opacity 260ms ease;
 }
+.listing-feed li:first-child {
+  font-weight: 600;
+}
 .feed-name {
+  overflow: hidden;
   min-width: 0;
   flex: 1;
-  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.listing-feed li:first-child {
-  font-weight: 650;
-}
 .feed-ok {
   flex: none;
-  color: var(--success);
+  color: var(--primary);
 }
-.feed-dot {
-  width: 8px;
-  height: 8px;
-  flex: none;
-  border-radius: 50%;
-  background: var(--primary);
-  animation: feed-pulse 0.9s ease-in-out infinite;
+.feed-busy {
+  --spinner-size: 13px;
 }
 .feed-enter-active {
   transition:
@@ -465,285 +435,131 @@ function onSort(value: string | number) {
 .feed-leave-active {
   display: none;
 }
-@keyframes feed-pulse {
-  50% {
-    opacity: 0.35;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .feed-enter-active,
-  .feed-move {
-    transition: none;
-  }
-}
+
 .programs {
   display: flex;
-  flex: 1;
   min-height: 0;
+  flex: 1;
   flex-direction: column;
   gap: 10px;
+  padding-bottom: 14px;
 }
 .toolbar {
   display: flex;
+  flex: none;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  justify-content: space-between;
+  gap: 8px 20px;
 }
-.search {
+.sort,
+.runtimes {
   display: flex;
-  min-width: 240px;
-  flex: 1;
   align-items: center;
-  gap: 8px;
-  height: 36px;
-  padding: 0 12px;
-  border: 1px solid color-mix(in oklab, var(--border) 80%, transparent);
-  border-radius: 10px;
-  background: var(--card);
+  gap: 10px;
   color: var(--muted-foreground);
-}
-.search:focus-within {
-  border-color: color-mix(in oklab, var(--primary) 50%, var(--border));
-}
-.search input {
-  min-width: 0;
-  flex: 1;
-  border: 0;
-  outline: 0;
-  background: transparent;
-  color: var(--foreground);
   font-size: 0.8125rem;
 }
-.sort {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 190px;
-  color: var(--muted-foreground);
-  font-size: 0.75rem;
-  font-weight: 600;
+.sort-select {
+  width: 140px;
 }
 .runtimes {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--muted-foreground);
-  font-size: 0.75rem;
-  font-weight: 600;
   cursor: pointer;
-}
-.filters {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-.chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 12px;
-  border: 1px solid color-mix(in oklab, var(--border) 75%, transparent);
-  border-radius: 999px;
-  background: var(--card);
-  color: var(--muted-foreground);
-  font-size: 0.75rem;
-  font-weight: 600;
-  cursor: pointer;
-}
-.chip:hover {
-  color: var(--foreground);
-  background: color-mix(in oklab, var(--muted) 45%, var(--card));
-}
-.chip.active {
-  border-color: color-mix(in oklab, var(--primary) 40%, var(--border));
-  background: color-mix(in oklab, var(--primary) 10%, var(--card));
-  color: var(--foreground);
-}
-.chip-count {
-  min-width: 18px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--muted);
-  font-size: 0.625rem;
-  line-height: 16px;
-  text-align: center;
-}
-.filters-total {
-  margin-left: auto;
-  color: var(--muted-foreground);
-  font-size: 0.75rem;
-}
-.filters-total strong {
-  color: var(--foreground);
-}
-.notice {
-  margin: 0;
-  padding: 8px 10px;
-  border-radius: 10px;
-  background: color-mix(in oklab, var(--warning) 12%, var(--card));
-  font-size: 0.75rem;
 }
 .removed {
-  padding: 10px 12px;
-  border: 1px solid color-mix(in oklab, var(--primary) 30%, var(--border));
-  border-radius: 14px;
-  background: color-mix(in oklab, var(--primary) 6%, var(--card));
-}
-.removed header {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-}
-.removed header svg {
   flex: none;
-  margin-top: 2px;
-  color: var(--primary);
-}
-.removed header strong {
-  display: block;
+  padding: 10px 14px;
+  border: 1px solid color-mix(in oklab, var(--reclaim) 45%, var(--border));
+  border-radius: var(--radius-panel);
+  background: color-mix(in oklab, var(--reclaim) 11%, var(--card));
   font-size: 0.8125rem;
 }
-.removed header span {
-  color: var(--muted-foreground);
-  font-size: 0.75rem;
+.removed h2 {
+  margin: 0 0 4px;
+  font-size: 0.9375rem;
 }
 .removed ul {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  list-style: none;
-  margin: 8px 0 0;
+  margin: 0;
   padding: 0;
+  list-style: none;
 }
 .removed li {
   display: flex;
+  min-height: 28px;
   align-items: center;
-  gap: 10px;
-  min-height: 40px;
-  padding: 4px 6px;
-  border-radius: 10px;
+  gap: 16px;
 }
-.removed li:hover {
-  background: color-mix(in oklab, var(--muted) 40%, transparent);
-}
-.removed-copy {
-  display: flex;
+.removed li > span {
+  overflow: hidden;
   min-width: 0;
   flex: 1;
-  flex-direction: column;
-}
-.removed-copy strong {
-  overflow: hidden;
-  font-size: 0.8125rem;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.removed-copy small {
-  color: var(--muted-foreground);
-  font-size: 0.6875rem;
+.removed strong {
+  font-weight: 600;
 }
-.text-btn.muted {
+.removed small {
+  margin-left: 8px;
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+}
+.quiet {
   color: var(--muted-foreground);
 }
-.list-card {
+.list {
   display: flex;
   min-height: 0;
   flex: 1;
   flex-direction: column;
   overflow: hidden;
-  border: 1px solid color-mix(in oklab, var(--border) 75%, transparent);
-  border-radius: 14px;
-  background: var(--card);
 }
 .list-head,
 .row {
   display: grid;
-  grid-template-columns: 34px minmax(0, 1fr) 104px 132px 118px;
+  grid-template-columns: 15px minmax(0, 1fr) 104px 84px 84px;
   align-items: center;
-  gap: 0;
-  padding: 0 12px;
+  gap: 14px;
+  padding: 0 14px;
 }
 .list-head {
-  /* Rows sit 4px in from each side (margin); match it so columns line up with their headings. */
-  padding: 0 16px;
-  /* Reserve the same scrollbar width as the row list below, or every column shifts. */
-  overflow-y: hidden;
-  scrollbar-gutter: stable;
-  height: 36px;
-  border-bottom: 1px solid color-mix(in oklab, var(--border) 65%, transparent);
-  color: var(--muted-foreground);
-  font-size: 0.6875rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-.rows {
-  min-height: 0;
-  flex: 1;
-  overflow: auto;
-  list-style: none;
-  margin: 0;
-  padding: 4px 0;
-  scrollbar-gutter: stable;
-}
-.row {
-  min-height: 52px;
-  margin: 0 4px;
-  border-radius: 12px;
-}
-.row:hover {
-  background: color-mix(in oklab, var(--muted) 40%, transparent);
-}
-.row.selected {
-  background: color-mix(in oklab, var(--primary) 8%, transparent);
-}
-.col-check {
-  display: grid;
-  place-items: center;
-  cursor: pointer;
-}
-.col-size,
-.col-date {
-  height: 100%;
-  display: flex;
-  align-items: center;
+  min-height: 34px;
+  flex: none;
+  border-bottom: 1px solid var(--border);
   color: var(--muted-foreground);
   font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
 }
-/* Size: right-aligned numbers. Installed: left-aligned dates after a fixed gap. */
-.col-size {
-  justify-content: flex-end;
-  padding-right: 18px;
+.list ul {
+  min-height: 0;
+  flex: 1;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
 }
-.col-date {
-  padding-left: 18px;
+.row {
+  min-height: var(--layout-result-row-height);
+  border-bottom: 1px solid color-mix(in oklab, var(--border) 60%, transparent);
+  font-size: 0.8125rem;
 }
-.col-name {
-  padding-right: 12px;
+.row:last-child {
+  border-bottom: 0;
 }
-
-.row .col-size {
-  font-weight: 650;
+.row:hover {
+  background: var(--surface-soft);
 }
-.col-action {
-  display: flex;
-  justify-content: flex-end;
+.row[data-selected='true'] {
+  background: color-mix(in oklab, var(--primary) 8%, transparent);
 }
 .name-cell {
   display: flex;
   min-width: 0;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
 }
 .name-copy {
-  display: flex;
   min-width: 0;
-  flex-direction: column;
-  gap: 1px;
 }
 .name-line {
   display: flex;
@@ -751,105 +567,46 @@ function onSort(value: string | number) {
   align-items: center;
   gap: 6px;
 }
-.name-line strong {
-  overflow: hidden;
-  font-size: 0.8125rem;
-  font-weight: 650;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+.name-line strong,
 .name-copy small {
   overflow: hidden;
-  color: var(--muted-foreground);
-  font-size: 0.6875rem;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.badge {
-  display: inline-flex;
-  flex: none;
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: color-mix(in oklab, var(--primary) 12%, transparent);
-  color: var(--primary);
-  font-size: 0.625rem;
-  font-weight: 700;
-}
-.badge-admin {
-  background: var(--muted);
-  color: var(--muted-foreground);
-}
-.row-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 10px;
-  border: 1px solid color-mix(in oklab, var(--border) 80%, transparent);
-  border-radius: 9px;
-  background: var(--card);
-  color: var(--foreground);
-  font-size: 0.75rem;
+.name-line strong {
   font-weight: 600;
-  cursor: pointer;
 }
-.row-btn:hover:not(:disabled) {
-  border-color: color-mix(in oklab, var(--destructive) 45%, var(--border));
-  background: color-mix(in oklab, var(--destructive) 8%, var(--card));
-  color: var(--destructive);
-}
-.row-btn:disabled {
-  cursor: default;
-  opacity: 0.55;
-}
-.action-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px 14px;
-  border: 1px solid color-mix(in oklab, var(--border) 75%, transparent);
-  border-radius: 14px;
-  background: var(--card);
-  box-shadow: var(--shadow-card);
-}
-.action-copy {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 4px 12px;
-}
-.action-copy strong {
-  font-size: 0.8125rem;
-}
-.action-copy span {
+.name-copy small {
+  display: block;
   color: var(--muted-foreground);
   font-size: 0.75rem;
 }
-.action-copy em {
-  color: var(--foreground);
-  font-style: normal;
-  font-weight: 700;
+.date,
+.size {
+  font-variant-numeric: tabular-nums;
 }
-.text-btn {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--primary);
-  font-size: 0.75rem;
-  font-weight: 650;
-  cursor: pointer;
+.row .date {
+  color: var(--muted-foreground);
 }
-.text-btn:hover {
-  text-decoration: underline;
+.size {
+  text-align: right;
 }
-@media (max-width: 900px) {
+.row .size {
+  font-weight: 600;
+}
+.picked {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 800px) {
   .list-head,
   .row {
-    grid-template-columns: 34px minmax(0, 1fr) 84px 110px;
+    grid-template-columns: 15px minmax(0, 1fr) 84px 84px;
   }
-  .col-date {
+  .date {
     display: none;
   }
 }

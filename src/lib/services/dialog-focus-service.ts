@@ -57,6 +57,11 @@ function onKeydown(event: KeyboardEvent) {
   }
 }
 
+/** True while any dialog that uses `trapDialogFocus` is open. */
+export function isDialogOpen(): boolean {
+  return stack.length > 0;
+}
+
 /**
  * Activate focus handling for an open dialog panel. Focuses `[data-autofocus]` or the first
  * enabled button, traps Tab inside the panel, and calls `onEscape` on Escape (the caller decides

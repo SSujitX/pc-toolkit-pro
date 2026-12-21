@@ -27,7 +27,7 @@ use super::{
     CareCategory, CareCategoryId, CareCategoryScan, CareCategoryState, CareContext, CareEvent, CareFixResult,
     CareFixStatus, CareItem, CareRisk,
 };
-use crate::history::{append_history, history_now_ms, HistoryOutcome, HistoryWrite};
+use crate::history::{append_history, code_label, history_now_ms, outcome_counts, HistoryOutcome, HistoryWrite};
 use crate::power::{execute_power, PowerAction};
 use crate::shared::{CoreError, CoreResult};
 
@@ -276,9 +276,10 @@ pub fn auto_fixable(item: &CareItem, is_admin: bool) -> bool {
     item.risk == CareRisk::Safe && item.fixable && (!item.needs_admin || is_admin)
 }
 
-/// Badge count of one category: underlying entries of fixable items, or item count for info rows.
+/// Badge count of one category: the rows the user can act on (all rows when none is fixable).
+/// Never the files behind a row: 5,000 temporary files are one thing to clean, not 5,000 issues.
 pub fn issue_count(scan: &CareCategoryScan) -> u64 {
-    let fixable: u64 = scan.items.iter().filter(|i| i.fixable).map(|i| i.count.max(1)).sum();
+    let fixable = scan.items.iter().filter(|i| i.fixable).count() as u64;
     if fixable > 0 {
         fixable
     } else {
@@ -701,21 +702,28 @@ fn record_scan_history(report: &CareScanReport) {
         .categories
         .iter()
         .map(|c| {
-            format!(
-                "{}: {} items={} count={} elapsedMs={}{}",
-                c.category.as_str(),
-                state_code(c.state),
-                c.items.len(),
-                issue_count(c),
-                c.elapsed_ms,
-                c.reason.as_deref().map(|r| format!(" ({r})")).unwrap_or_default()
-            )
+            let name = code_label(c.category.as_str());
+            let state = match c.state {
+                CareCategoryState::Issues => match issue_count(c) {
+                    1 => "1 item".to_string(),
+                    n => format!("{n} items"),
+                },
+                other => code_label(state_code(other)).to_lowercase(),
+            };
+            match c.reason.as_deref() {
+                Some(reason) => format!("{name}: {state} ({})", code_label(reason).to_lowercase()),
+                None => format!("{name}: {state}"),
+            }
         })
         .collect();
     append_history(HistoryWrite {
         category: "care".into(),
         title_key: "history.titles.care".into(),
-        summary: format!("Care scan: {} categories, {} issues", report.categories.len(), issues),
+        summary: format!(
+            "Checked {} areas, found {issues} {}",
+            report.categories.len(),
+            if issues == 1 { "item" } else { "items" }
+        ),
         started_at_ms: report.started_at_ms,
         finished_at_ms: history_now_ms(),
         outcome: if report.stopped {
@@ -728,7 +736,8 @@ fn record_scan_history(report: &CareScanReport) {
         planned_bytes: Some(bytes),
         result_bytes: None,
         selected_item_count: report.categories.len() as u32,
-        affected_item_count: issues.min(u32::MAX as u64) as u32,
+        // A scan changes nothing.
+        affected_item_count: 0,
         failed_item_count: failed,
         detail_lines,
         action: "care_scan".into(),
@@ -948,18 +957,32 @@ fn record_fix_history(report: &CareFixReport, started_at_ms: i64, auto: bool) {
     }
     let detail_lines = per_category
         .iter()
-        .map(|(c, [f, p, x, s])| format!("{c}: fixed={f} partial={p} failed={x} skipped={s}"))
+        .map(|(c, [fixed, partial, failed, skipped])| {
+            format!(
+                "{}: {}",
+                code_label(c),
+                outcome_counts(&[
+                    (*fixed as u64, "fixed"),
+                    (*partial as u64, "partly fixed"),
+                    (*failed as u64, "failed"),
+                    (*skipped as u64, "skipped"),
+                ])
+            )
+        })
         .collect();
     let selected = report.results.len() as u32;
     append_history(HistoryWrite {
         category: "care".into(),
         title_key: "history.titles.careFix".into(),
         summary: format!(
-            "Care fix{}: {} fixed, {} failed, {} skipped",
-            if auto { " (auto)" } else { "" },
-            report.fixed + report.partial,
-            report.failed,
-            report.skipped
+            "{}{}",
+            if auto { "Auto fix: " } else { "" },
+            outcome_counts(&[
+                (report.fixed as u64, "fixed"),
+                (report.partial as u64, "partly fixed"),
+                (report.failed as u64, "failed"),
+                (report.skipped as u64, "skipped"),
+            ])
         ),
         started_at_ms,
         finished_at_ms: history_now_ms(),

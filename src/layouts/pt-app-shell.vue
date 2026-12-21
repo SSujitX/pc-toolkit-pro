@@ -10,6 +10,8 @@ import PtSidebar from './components/pt-sidebar.vue';
 import PtWindowTitlebar from './components/pt-window-titlebar.vue';
 import PtErrorToast from './components/pt-error-toast.vue';
 import PtAboutDialog from './components/pt-about-dialog.vue';
+import PtCommandSearch from './components/pt-command-search.vue';
+import { isDialogOpen } from '@/lib/services/dialog-focus-service';
 import { watchWindowVisibility } from '@/lib/services/window-visibility-service';
 import PtConfirmDialog from '@/components/custom/pt-confirm-dialog.vue';
 import MonitorPage from '@/pages/monitor/index.vue';
@@ -20,6 +22,8 @@ const MemoryCleanerPage = defineAsyncComponent(() => import('@/pages/memory-clea
 const CarePage = defineAsyncComponent(() => import('@/pages/care/index.vue'));
 const UninstallerPage = defineAsyncComponent(() => import('@/pages/uninstaller/index.vue'));
 const PowerPage = defineAsyncComponent(() => import('@/pages/power/index.vue'));
+const InputLockPage = defineAsyncComponent(() => import('@/pages/input-lock/index.vue'));
+const MouseJigglerPage = defineAsyncComponent(() => import('@/pages/mouse-jiggler/index.vue'));
 const InformationPage = defineAsyncComponent(() => import('@/pages/information/index.vue'));
 const HistoryPage = defineAsyncComponent(() => import('@/pages/history/index.vue'));
 const SettingsPage = defineAsyncComponent(() => import('@/pages/settings/index.vue'));
@@ -41,6 +45,8 @@ const pageMap: Partial<Record<PageId, unknown>> = {
   [PAGE_IDS.care]: CarePage,
   [PAGE_IDS.uninstaller]: UninstallerPage,
   [PAGE_IDS.power]: PowerPage,
+  [PAGE_IDS.inputLock]: InputLockPage,
+  [PAGE_IDS.mouseJiggler]: MouseJigglerPage,
   [PAGE_IDS.information]: InformationPage,
   [PAGE_IDS.history]: HistoryPage,
   [PAGE_IDS.settings]: SettingsPage,
@@ -56,7 +62,16 @@ const elevationPromptOpen = computed({
 let stopVisibilityWatch: (() => void) | null = null;
 let unmounted = false;
 
+/** Ctrl+K opens and closes the global search. It never opens over another dialog. */
+function onSearchShortcut(event: KeyboardEvent) {
+  if (!event.ctrlKey || event.altKey || event.shiftKey || event.metaKey || event.code !== 'KeyK') return;
+  event.preventDefault();
+  if (app.searchOpen) app.closeSearch();
+  else if (!isDialogOpen()) app.openSearch();
+}
+
 onMounted(() => {
+  window.addEventListener('keydown', onSearchShortcut);
   // The shell holds both 1s polls for the titlebar; pages acquire/release their own share.
   monitor.acquirePolling();
   // Live titlebar RAM% shares Memory Cleaner physical stats (Task Manager / WMC).
@@ -80,6 +95,8 @@ onMounted(() => {
     void import('@/pages/care/index.vue');
     void import('@/pages/uninstaller/index.vue');
     void import('@/pages/power/index.vue');
+    void import('@/pages/input-lock/index.vue');
+    void import('@/pages/mouse-jiggler/index.vue');
     void import('@/pages/information/index.vue');
     void import('@/pages/history/index.vue');
     void import('@/pages/settings/index.vue');
@@ -88,6 +105,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   unmounted = true;
+  window.removeEventListener('keydown', onSearchShortcut);
   stopVisibilityWatch?.();
   monitor.releasePolling();
   memory.releaseStatsPolling();
@@ -128,6 +146,7 @@ watch(
         :pinned="app.sidebarPinned"
         :peeking="app.sidebarPeeking"
         @navigate="app.navigate"
+        @search="app.openSearch()"
         @toggle-pin="app.toggleSidebarPin"
         @peek="app.setSidebarPeek"
       />
@@ -149,6 +168,8 @@ watch(
     />
 
     <PtAboutDialog v-if="updates.dialogOpen" />
+
+    <PtCommandSearch v-if="app.searchOpen" />
 
     <PtErrorToast />
   </div>

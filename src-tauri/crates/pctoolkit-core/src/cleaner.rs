@@ -233,12 +233,14 @@ where
                     log.push("Recycle bin emptied".into());
                 }
                 CleanerCategory::DiskCleanup => {
-                    // Best-effort launch; Windows may show UAC. Do not hard-require admin up front.
+                    // Opens the Windows tool for the system drive; the user picks what to delete
+                    // there. `/sagerun` would clean nothing: its profile must be set up first.
+                    let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string());
                     std::process::Command::new(pctoolkit_platform::system32_exe("cleanmgr.exe"))
-                        .args(["/sagerun:1337"])
+                        .args(["/d", drive.as_str()])
                         .spawn()
                         .map_err(|e| CoreError::OperationFailed(e.to_string()))?;
-                    log.push("Launched Windows Disk Cleanup".into());
+                    log.push("Opened Windows Disk Cleanup".into());
                 }
                 CleanerCategory::FreeMemory => {
                     let mem = crate::memory::optimize_from_cleaner_category(
@@ -281,15 +283,13 @@ where
         append_history(HistoryWrite {
             category: source.into(),
             title_key: title_key.clone(),
-            summary: format!(
-                "{} categories · {} items processed",
-                selected_count, result.files_removed
-            ),
+            summary: cleanup_summary(&request.categories, &result),
             started_at_ms,
             finished_at_ms,
             outcome: HistoryOutcome::Completed,
             planned_bytes: None,
-            result_bytes: Some(result.freed_bytes),
+            // Opening the Windows tool frees nothing by itself, so there is no size to report.
+            result_bytes: (!only_opens_disk_cleanup(&request.categories)).then_some(result.freed_bytes),
             selected_item_count: selected_count,
             affected_item_count: result.files_removed as u32,
             failed_item_count: 0,
@@ -318,6 +318,24 @@ where
         });
     }
     result
+}
+
+fn only_opens_disk_cleanup(categories: &[CleanerCategory]) -> bool {
+    !categories.is_empty() && categories.iter().all(|c| matches!(c, CleanerCategory::DiskCleanup))
+}
+
+/// One line for Activity History, in the words of what was done.
+fn cleanup_summary(categories: &[CleanerCategory], result: &CleanupResult) -> String {
+    if only_opens_disk_cleanup(categories) {
+        return "Opened Windows Disk Cleanup".into();
+    }
+    if categories.iter().all(|c| matches!(c, CleanerCategory::FreeMemory)) {
+        return "Cleaned memory".into();
+    }
+    match result.files_removed {
+        1 => "Removed 1 item".into(),
+        n => format!("Removed {n} items"),
+    }
 }
 
 /// User temp roots — always readable without elevation.

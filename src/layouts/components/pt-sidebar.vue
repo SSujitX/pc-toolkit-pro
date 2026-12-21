@@ -1,25 +1,12 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
-import {
-  Brain,
-  Gauge,
-  History,
-  Info,
-  Layers,
-  HeartPulse,
-  PackageX,
-  Paintbrush,
-  PanelLeftClose,
-  PanelLeftOpen,
-  Power,
-  Settings,
-} from '@lucide/vue';
+import { PanelLeftClose, PanelLeftOpen, Search } from '@lucide/vue';
+import { NAV_ICONS } from '@/components/icons/shell-icons';
 import {
   APP_NAME,
   PRIMARY_NAV_GROUPS,
   SECONDARY_NAV,
-  type NavIconId,
   type PageId,
 } from '@/lib/models/application-shell';
 import appLogo from '@/assets/brand/logo.png';
@@ -35,22 +22,10 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   navigate: [page: PageId];
+  search: [];
   togglePin: [];
   peek: [value: boolean];
 }>();
-
-const iconMap: Record<NavIconId, unknown> = {
-  gauge: Gauge,
-  broom: Paintbrush,
-  layers: Layers,
-  brain: Brain,
-  'heart-pulse': HeartPulse,
-  'package-x': PackageX,
-  power: Power,
-  info: Info,
-  history: History,
-  settings: Settings,
-};
 
 const visuallyExpanded = computed(() => props.pinned || props.peeking);
 const toggleLabel = computed(() =>
@@ -88,7 +63,7 @@ function onLeave() {
     <div class="brand-block">
       <div class="brand" data-tauri-drag-region>
         <div class="brand-mark" aria-hidden="true">
-          <img :src="appLogo" :alt="APP_NAME" class="brand-logo" width="40" height="40" />
+          <img :src="appLogo" :alt="APP_NAME" class="brand-logo" width="32" height="32" />
         </div>
         <div class="brand-text">
           <strong>{{ APP_NAME }}</strong>
@@ -121,6 +96,23 @@ function onLeave() {
       </button>
     </div>
 
+    <div class="search-slot">
+      <button
+        type="button"
+        class="nav-item search-entry"
+        :title="visuallyExpanded ? undefined : t('search.open')"
+        :aria-label="t('search.open')"
+        aria-keyshortcuts="Control+K"
+        @click="emit('search')"
+      >
+        <span class="nav-icon">
+          <Search :size="18" :stroke-width="1.75" />
+        </span>
+        <span class="nav-label">{{ t('search.entry') }}</span>
+        <span class="search-keys" aria-hidden="true">Ctrl K</span>
+      </button>
+    </div>
+
     <nav class="nav-scroll">
       <div v-for="group in PRIMARY_NAV_GROUPS" :key="group.id" class="nav-group">
         <div class="nav-group-label">{{ t(group.titleKey) }}</div>
@@ -135,8 +127,8 @@ function onLeave() {
             @click="emit('navigate', item.id)"
           >
             <span class="nav-icon">
-              <component :is="iconMap[item.icon]" :size="20" :stroke-width="1.9" />
-              <span v-if="isBusy(item.id)" class="nav-busy" />
+              <component :is="NAV_ICONS[item.icon]" :size="18" :stroke-width="1.75" />
+              <span v-if="isBusy(item.id)" class="nav-busy pt-spinner" />
             </span>
             <span class="nav-label">{{ t(`navigation.${item.id}`) }}</span>
           </button>
@@ -155,7 +147,7 @@ function onLeave() {
         @click="emit('navigate', item.id)"
       >
         <span class="nav-icon">
-          <component :is="iconMap[item.icon]" :size="20" :stroke-width="1.9" />
+          <component :is="NAV_ICONS[item.icon]" :size="18" :stroke-width="1.75" />
           <span v-if="hasNotice(item.id)" class="nav-notice" aria-hidden="true" />
         </span>
         <span class="nav-label">{{ t(`navigation.${item.id}`) }}</span>
@@ -176,14 +168,14 @@ function onLeave() {
   flex-direction: column;
   background: var(--sidebar);
   color: var(--sidebar-foreground);
-  border-right: 1px solid color-mix(in oklab, var(--border) 80%, transparent);
+  border-right: 1px solid var(--border);
 }
 /* Hover peek over the rail: overlay the workspace instead of widening the layout slot. */
 .sidebar.peeking {
   position: absolute;
   inset: 0 auto 0 0;
   width: var(--layout-sidebar-expanded-width);
-  box-shadow: 10px 0 28px -16px color-mix(in oklab, var(--foreground) 35%, transparent);
+  box-shadow: var(--shadow-float);
 }
 
 .brand-block {
@@ -199,16 +191,15 @@ function onLeave() {
   height: var(--layout-sidebar-brand-height);
   align-items: center;
   gap: 0;
-  /* 14 + 40/2 = 34px: the mark's center lines up with the nav icons on the rail. */
-  padding-inline: 14px;
+  /* 18 + 32/2 = 34px: the mark's center lines up with the nav icons on the rail. */
+  padding-inline: 18px;
 }
 .brand-mark {
-  width: 40px;
-  height: 40px;
+  width: 32px;
+  height: 32px;
   flex: none;
   overflow: hidden;
-  border-radius: 11px;
-  box-shadow: 0 6px 14px -8px color-mix(in oklab, var(--primary) 50%, transparent);
+  border-radius: 9px;
 }
 /* The logo PNG has transparent padding and its own corner shape around the blue tile.
    Scale it so the tile fills the mark and let the mark's radius define one clean edge. */
@@ -226,13 +217,14 @@ function onLeave() {
   white-space: nowrap;
 }
 .brand-text strong {
-  font-size: 16px;
-  font-weight: 700;
-  letter-spacing: -0.03em;
+  font-family: var(--font-display);
+  font-size: 1.0625rem;
+  font-stretch: 87.5%;
+  font-weight: 600;
 }
 .sidebar.expanded .brand {
   gap: 10px;
-  padding-inline: 14px 10px;
+  padding-inline: 18px 10px;
 }
 .sidebar.expanded .brand-text {
   max-width: 140px;
@@ -247,14 +239,14 @@ function onLeave() {
   flex: none;
   place-items: center;
   margin-inline-start: auto;
-  border: 1px solid color-mix(in oklab, var(--border) 70%, transparent);
-  border-radius: 10px;
+  border: 0;
+  border-radius: var(--radius-control);
   background: transparent;
-  color: color-mix(in oklab, var(--sidebar-foreground) 72%, transparent);
+  color: var(--muted-foreground);
   cursor: pointer;
 }
 .sidebar-toggle:hover {
-  background: color-mix(in oklab, var(--sidebar-accent) 55%, transparent);
+  background: color-mix(in oklab, var(--foreground) 7%, transparent);
   color: var(--sidebar-foreground);
 }
 .sidebar-toggle--rail {
@@ -263,11 +255,35 @@ function onLeave() {
   margin: 0 auto;
 }
 
+/* Looks like a search field, opens the global search (Ctrl+K). */
+.search-slot {
+  flex: none;
+  padding: 0 10px 12px;
+}
+.search-entry,
+.sidebar.expanded .search-entry {
+  /* One pixel less than a nav item, so the border does not shift the icon off the rail's axis. */
+  padding-inline: 11px;
+  border: 1px solid color-mix(in oklab, var(--border) 80%, var(--foreground));
+  color: var(--muted-foreground);
+}
+.search-entry:hover {
+  color: var(--sidebar-foreground);
+}
+.search-keys {
+  display: none;
+  margin-inline-start: auto;
+  font-size: 0.6875rem;
+}
+.sidebar.expanded .search-keys {
+  display: inline;
+}
+
 .nav-scroll {
   display: flex;
   flex-direction: column;
-  gap: 18px;
-  padding: 4px 10px;
+  gap: 14px;
+  padding: 2px 10px;
   overflow: auto;
 }
 .nav-group-label {
@@ -276,21 +292,18 @@ function onLeave() {
   padding-inline: 12px;
   overflow: hidden;
   opacity: 0;
-  color: color-mix(in oklab, var(--sidebar-foreground) 55%, transparent);
-  font-size: 11px;
-  font-weight: 650;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
 }
 .sidebar.expanded .nav-group-label {
   max-height: 20px;
-  margin-bottom: 6px;
+  margin-bottom: 4px;
   opacity: 1;
 }
 .nav-group-items {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
 }
 .nav-item {
   position: relative;
@@ -300,7 +313,7 @@ function onLeave() {
   align-items: center;
   gap: 0;
   border: 0;
-  border-radius: 12px;
+  border-radius: var(--radius-control);
   padding: 0 12px;
   background: transparent;
   color: inherit;
@@ -311,12 +324,12 @@ function onLeave() {
   padding-inline: 12px;
 }
 .nav-item:hover:not(.active) {
-  background: color-mix(in oklab, var(--sidebar-accent) 55%, transparent);
+  background: color-mix(in oklab, var(--foreground) 6%, transparent);
 }
 .nav-item.active {
   background: var(--sidebar-accent);
   color: var(--sidebar-accent-foreground);
-  font-weight: 650;
+  font-weight: 600;
 }
 .nav-icon {
   position: relative;
@@ -327,24 +340,9 @@ function onLeave() {
   flex: none;
 }
 .nav-busy {
+  --spinner-size: 30px;
   position: absolute;
-  inset: -4px;
-  border: 1.5px solid color-mix(in oklab, var(--primary) 20%, transparent);
-  border-top-color: var(--primary);
-  border-radius: 50%;
-  animation: icon-spin 0.85s linear infinite;
-}
-@media (prefers-reduced-motion: reduce) {
-  /* Busy page: a steady pulsing ring instead of a spinner. */
-  .nav-busy {
-    border-color: color-mix(in oklab, var(--primary) 55%, transparent);
-    animation: nav-busy-pulse 1.6s ease-in-out infinite;
-  }
-}
-@keyframes nav-busy-pulse {
-  50% {
-    opacity: 0.35;
-  }
+  inset: -3px;
 }
 .nav-notice {
   position: absolute;
@@ -361,7 +359,7 @@ function onLeave() {
   overflow: hidden;
   opacity: 0;
   white-space: nowrap;
-  font-size: 14px;
+  font-size: 0.84375rem;
 }
 .sidebar.expanded .nav-label {
   max-width: 160px;

@@ -7,10 +7,14 @@ mod disk_cleanup;
 mod errors;
 mod file_ops;
 mod gpu;
+/// Keyboard / mouse lock: low-level input hooks on a dedicated thread plus the lock hotkey.
+pub mod input_lock;
 mod installed_apps;
 mod launch;
 mod memory;
 mod monitor;
+/// Synthetic pointer movement / scrolling and user-idle facts (Mouse Jiggler).
+pub mod pointer_input;
 mod power;
 mod process;
 mod recycle;

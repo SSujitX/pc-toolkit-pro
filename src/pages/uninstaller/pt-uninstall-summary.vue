@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { AlertTriangle, CheckCircle2, Info, XCircle } from '@lucide/vue';
 import { formatBytes } from '@/lib/utils/format';
 import type { LeftoverCleanResult, UninstallReport, UninstallStatus } from '@/lib/models/uninstaller';
 
@@ -22,6 +21,17 @@ function tone(status: UninstallStatus): 'ok' | 'warn' | 'bad' {
   return 'bad';
 }
 
+const heading = computed(() => {
+  const done = props.reports.filter((r) => tone(r.status) === 'ok' || r.status === 'completedRebootRequired');
+  if (props.reports.length === 1 && done.length === 1) {
+    return t('uninstaller.summary.titleOne', { name: done[0]?.programName ?? '' });
+  }
+  if (props.reports.length) {
+    return t('uninstaller.summary.titleMany', { count: done.length, total: props.reports.length }, done.length);
+  }
+  return props.cleanResult ? t('uninstaller.summary.leftoversCleaned') : t('uninstaller.summary.leftoversKept');
+});
+
 const leftoverLine = computed(() => {
   if (props.cleanResult) {
     return t(
@@ -38,168 +48,101 @@ const leftoverLine = computed(() => {
 </script>
 
 <template>
-  <div class="summary-wrap">
-    <section class="card">
-      <h2>{{ t('uninstaller.summary.title') }}</h2>
+  <div class="summary">
+    <h2>{{ heading }}</h2>
+    <p class="lead">{{ leftoverLine }}</p>
 
-      <ul v-if="reports.length" class="reports">
-        <li v-for="report in reports" :key="report.programId" class="report" :data-tone="tone(report.status)">
-          <CheckCircle2 v-if="tone(report.status) === 'ok'" :size="18" :stroke-width="1.9" aria-hidden="true" />
-          <AlertTriangle v-else-if="tone(report.status) === 'warn'" :size="18" :stroke-width="1.9" aria-hidden="true" />
-          <XCircle v-else :size="18" :stroke-width="1.9" aria-hidden="true" />
-          <div>
-            <strong>{{ report.programName }}</strong>
-            <span>{{ t(`uninstaller.summary.status.${report.status}`) }}</span>
-            <small v-if="report.restorePoint !== 'notRequested'">
-              {{ t(`uninstaller.summary.restorePoint.${report.restorePoint}`) }}
-            </small>
-          </div>
-        </li>
-      </ul>
+    <ul v-if="reports.length" class="pt-panel">
+      <li v-for="report in reports" :key="report.programId" class="pt-divided" :data-tone="tone(report.status)">
+        <strong>{{ report.programName }}</strong>
+        <span>
+          {{ t(`uninstaller.summary.status.${report.status}`) }}
+          <small v-if="report.restorePoint !== 'notRequested'">
+            {{ t(`uninstaller.summary.restorePoint.${report.restorePoint}`) }}
+          </small>
+        </span>
+      </li>
+    </ul>
+    <ul v-else-if="scannedPrograms.length > 1" class="pt-panel">
+      <li v-for="program in scannedPrograms" :key="program.id" class="pt-divided" data-tone="ok">
+        <strong>{{ program.name }}</strong>
+        <span>{{ cleanResult ? t('uninstaller.summary.leftoversCleaned') : t('uninstaller.summary.leftoversKept') }}</span>
+      </li>
+    </ul>
 
-      <ul v-if="!reports.length && scannedPrograms.length" class="reports">
-        <li v-for="program in scannedPrograms" :key="program.id" class="report" :data-tone="cleanResult ? 'ok' : 'warn'">
-          <CheckCircle2 v-if="cleanResult" :size="18" :stroke-width="1.9" aria-hidden="true" />
-          <AlertTriangle v-else :size="18" :stroke-width="1.9" aria-hidden="true" />
-          <div>
-            <strong>{{ program.name }}</strong>
-            <span>{{ cleanResult ? t('uninstaller.summary.leftoversCleaned') : t('uninstaller.summary.leftoversKept') }}</span>
-          </div>
-        </li>
-      </ul>
-
-      <div class="leftovers">
-        <p class="line"><Info :size="15" :stroke-width="1.9" aria-hidden="true" /> {{ leftoverLine }}</p>
-        <template v-if="cleanResult">
-          <p v-if="cleanResult.pendingRebootCount" class="line warn">
-            {{ t('uninstaller.summary.pendingReboot', { count: cleanResult.pendingRebootCount }, cleanResult.pendingRebootCount) }}
-          </p>
-          <p v-if="cleanResult.skippedNeedAdminCount" class="line warn">
-            {{ t('uninstaller.summary.skippedAdmin', { count: cleanResult.skippedNeedAdminCount }, cleanResult.skippedNeedAdminCount) }}
-          </p>
-          <p v-if="cleanResult.failedCount" class="line bad">
-            {{ t('uninstaller.summary.failed', { count: cleanResult.failedCount }, cleanResult.failedCount) }}
-          </p>
-          <p v-if="cleanResult.registryBackupSaved" class="line">
-            {{ t('uninstaller.summary.backupSaved') }}
-            <button type="button" class="text-btn" @click="emit('openBackups')">
-              {{ t('uninstaller.summary.openBackups') }}
-            </button>
-          </p>
-        </template>
-      </div>
-
-      <footer>
-        <button type="button" class="pt-btn pt-btn-primary" @click="emit('done')">
-          {{ t('uninstaller.summary.done') }}
+    <template v-if="cleanResult">
+      <p v-if="cleanResult.pendingRebootCount" class="pt-notice" data-tone="warning">
+        {{ t('uninstaller.summary.pendingReboot', { count: cleanResult.pendingRebootCount }, cleanResult.pendingRebootCount) }}
+      </p>
+      <p v-if="cleanResult.skippedNeedAdminCount" class="pt-notice" data-tone="warning">
+        {{ t('uninstaller.summary.skippedAdmin', { count: cleanResult.skippedNeedAdminCount }, cleanResult.skippedNeedAdminCount) }}
+      </p>
+      <p v-if="cleanResult.failedCount" class="pt-notice" data-tone="danger">
+        {{ t('uninstaller.summary.failed', { count: cleanResult.failedCount }, cleanResult.failedCount) }}
+      </p>
+      <p v-if="cleanResult.registryBackupSaved" class="pt-note">
+        {{ t('uninstaller.summary.backupSaved') }}
+        <button type="button" class="pt-link" @click="emit('openBackups')">
+          {{ t('uninstaller.summary.openBackups') }}
         </button>
-      </footer>
-    </section>
+      </p>
+    </template>
+
+    <div>
+      <button type="button" class="pt-btn pt-btn-primary" @click="emit('done')">
+        {{ t('uninstaller.summary.done') }}
+      </button>
+    </div>
   </div>
 </template>
 
 <style scoped>
-.summary-wrap {
-  display: grid;
-  flex: 1;
+.summary {
+  display: flex;
+  max-width: 760px;
   min-height: 0;
-  place-items: center;
-  padding: 16px;
-}
-.card {
-  width: min(560px, 100%);
-  border: 1px solid color-mix(in oklab, var(--border) 75%, transparent);
-  border-radius: 16px;
-  background: var(--card);
-  box-shadow: var(--shadow-card);
-  padding: 20px 22px;
+  flex-direction: column;
+  gap: 12px;
+  overflow: auto;
+  padding-bottom: 20px;
 }
 h2 {
-  margin: 0 0 12px;
-  font-size: 1.05rem;
-  font-weight: 700;
+  margin: 0;
+  font-size: 1.5rem;
+  line-height: 1.2;
 }
-.reports {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  list-style: none;
-  margin: 0 0 12px;
-  padding: 0;
-}
-.report {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 8px 10px;
-  border-radius: 10px;
-  background: var(--surface-soft);
-}
-.report svg {
-  flex: none;
-  margin-top: 1px;
-}
-.report[data-tone='ok'] svg {
-  color: var(--success);
-}
-.report[data-tone='warn'] svg {
-  color: var(--warning);
-}
-.report[data-tone='bad'] svg {
-  color: var(--destructive);
-}
-.report div {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 2px;
-}
-.report strong {
+.lead {
+  margin: -8px 0 0;
+  color: var(--muted-foreground);
   font-size: 0.8125rem;
 }
-.report span,
-.report small {
+ul {
+  flex: none;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+li {
+  display: grid;
+  min-height: 42px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 16px;
+  padding: 8px 14px;
+  font-size: 0.8125rem;
+}
+li strong {
+  font-weight: 600;
+}
+li small {
+  display: block;
   color: var(--muted-foreground);
   font-size: 0.75rem;
 }
-.leftovers {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+li[data-tone='warn'] > span {
+  color: var(--reclaim-ink);
 }
-.line {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  margin: 0;
-  color: var(--foreground);
-  font-size: 0.8125rem;
-}
-.line svg {
-  color: var(--primary);
-}
-.line.warn {
-  color: var(--warning);
-}
-.line.bad {
+li[data-tone='bad'] > span {
   color: var(--destructive);
-}
-.text-btn {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--primary);
-  font-size: 0.75rem;
-  font-weight: 650;
-  cursor: pointer;
-}
-.text-btn:hover {
-  text-decoration: underline;
-}
-footer {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 18px;
 }
 </style>
