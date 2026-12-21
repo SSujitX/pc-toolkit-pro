@@ -82,7 +82,7 @@ function onLeave() {
     <div class="brand-block">
       <div class="brand" data-tauri-drag-region>
         <div class="brand-mark" aria-hidden="true">
-          <img :src="appLogo" :alt="APP_NAME" class="brand-logo" width="44" height="44" />
+          <img :src="appLogo" :alt="APP_NAME" class="brand-logo" width="40" height="40" />
         </div>
         <div class="brand-text">
           <strong>{{ APP_NAME }}</strong>
@@ -191,24 +191,25 @@ function onLeave() {
   height: var(--layout-sidebar-brand-height);
   align-items: center;
   gap: 0;
-  padding-inline: 12px;
+  /* 14 + 40/2 = 34px: the mark's center lines up with the nav icons on the rail. */
+  padding-inline: 14px;
 }
 .brand-mark {
-  display: grid;
-  width: 44px;
-  height: 44px;
-  place-items: center;
+  width: 40px;
+  height: 40px;
   flex: none;
   overflow: hidden;
-  border-radius: 14px;
-  background: transparent;
-  box-shadow: 0 8px 18px -10px color-mix(in oklab, var(--primary) 55%, transparent);
+  border-radius: 11px;
+  box-shadow: 0 6px 14px -8px color-mix(in oklab, var(--primary) 50%, transparent);
 }
+/* The logo PNG has transparent padding and its own corner shape around the blue tile.
+   Scale it so the tile fills the mark and let the mark's radius define one clean edge. */
 .brand-logo {
-  width: 44px;
-  height: 44px;
-  object-fit: cover;
   display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transform: scale(1.23);
 }
 .brand-text {
   max-width: 0;
