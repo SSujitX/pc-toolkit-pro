@@ -36,8 +36,8 @@ const shortcutKeys = computed(() => {
   ];
 });
 
-type BlockKey = 'blockKeyboard' | 'blockMouseButtons' | 'blockMouseMove';
-const BLOCK_KEYS: readonly BlockKey[] = ['blockKeyboard', 'blockMouseButtons', 'blockMouseMove'];
+type BlockKey = 'blockKeyboard' | 'blockMouseButtons' | 'freezePointer';
+const BLOCK_KEYS: readonly BlockKey[] = ['blockKeyboard', 'blockMouseButtons', 'freezePointer'];
 
 /** The last enabled target cannot be switched off: a lock that blocks nothing is rejected. */
 function isLastBlock(key: BlockKey): boolean {
@@ -105,7 +105,7 @@ async function onRecordKey(event: KeyboardEvent) {
   }
 }
 
-/* Unlock word: typed key by key while locked, as an alternative to the shortcut. */
+/* The word: typed key by key, as an alternative to the shortcut. */
 const wordIssue = ref<UnlockWordCheck | null>(null);
 
 async function commitWord(event: Event) {
@@ -216,14 +216,14 @@ onBeforeUnmount(() => {
           </div>
           <div class="pt-row">
             <div class="pt-row-copy">
-              <strong>{{ t('inputLock.blockMouseMove') }}</strong>
-              <small>{{ t('inputLock.blockMouseMoveBody') }}</small>
+              <strong>{{ t('inputLock.freezePointer') }}</strong>
+              <small>{{ t('inputLock.freezePointerBody') }}</small>
             </div>
             <PtSwitch
-              :model-value="settings.blockMouseMove"
-              :disabled="controlsDisabled || isLastBlock('blockMouseMove')"
-              :aria-label="t('inputLock.blockMouseMove')"
-              @update:model-value="setOption({ blockMouseMove: $event })"
+              :model-value="settings.freezePointer"
+              :disabled="controlsDisabled || isLastBlock('freezePointer')"
+              :aria-label="t('inputLock.freezePointer')"
+              @update:model-value="setOption({ freezePointer: $event })"
             />
           </div>
         </div>
@@ -277,6 +277,21 @@ onBeforeUnmount(() => {
               :aria-label="t('inputLock.unlockWord')"
               :disabled="controlsDisabled"
               @change="commitWord"
+            />
+          </div>
+          <div v-if="hasWord" class="pt-row">
+            <div class="pt-row-copy">
+              <strong>{{ t('inputLock.lockWithWord') }}</strong>
+              <small v-if="store.status?.word === 'unavailable'" class="issue">
+                {{ t('inputLock.lockWithWordUnavailable') }}
+              </small>
+              <small v-else>{{ t('inputLock.lockWithWordBody') }}</small>
+            </div>
+            <PtSwitch
+              :model-value="settings.lockWithWord"
+              :disabled="controlsDisabled"
+              :aria-label="t('inputLock.lockWithWord')"
+              @update:model-value="setOption({ lockWithWord: $event })"
             />
           </div>
           <div class="pt-row">
