@@ -54,7 +54,7 @@
       "powerActions": "Shut down, restart or sleep",
       "scheduledShutdown": "Shut down later",
       "lockInput": "Lock the keyboard and mouse",
-      "unlockShortcut": "Unlock shortcut and word",
+      "unlockShortcut": "Lock shortcut and word",
       "hardwareReport": "Hardware details and report",
       "startWithWindows": "Start with Windows",
       "runAsAdmin": "Always run as administrator",
@@ -931,26 +931,29 @@
     },
     "groups": {
       "block": "Block",
-      "shortcut": "Unlock with",
+      "shortcut": "Lock and unlock",
       "notes": "Limits"
     },
     "blockKeyboard": "Keyboard",
     "blockKeyboardBody": "Including the Windows key, Alt+Tab and Alt+F4.",
     "blockMouseButtons": "Mouse buttons and wheel",
-    "blockMouseMove": "Freeze the pointer",
-    "blockMouseMoveBody": "When off, the pointer still moves but cannot click or scroll.",
+    "freezePointer": "Freeze the pointer",
+    "freezePointerBody": "When off, the pointer still moves but cannot click or scroll.",
     "shortcut": "Shortcut",
     "shortcutBody": "The same keys lock and unlock.",
     "unlockWord": "Word",
-    "unlockWordBody": "Optional. Typing it while locked also unlocks. 4 to 32 letters or digits.",
+    "unlockWordBody": "Optional. Type it to lock and to unlock. 4 to 32 letters or digits.",
     "unlockWordPlaceholder": "No word",
     "wordCheck": {
       "tooShort": "Use at least 4 characters, so it is not typed by accident.",
       "tooLong": "Use 32 characters or fewer.",
       "unsupportedCharacter": "Use only the letters a–z and digits, without spaces."
     },
+    "lockWithWord": "Lock by typing the word",
+    "lockWithWordBody": "Works in any program, typed without pauses. Pick a word you never type otherwise. Your typing is only compared with it, never saved.",
+    "lockWithWordUnavailable": "Windows did not allow this. The word still unlocks.",
     "hotkey": "Lock with the shortcut from any program",
-    "hotkeyBody": "When off, you can only lock from this page.",
+    "hotkeyBody": "When off, the shortcut only unlocks.",
     "hotkeyUnavailable": "Another program already uses this shortcut. Choose a different one to lock from anywhere.",
     "check": {
       "unsupportedKey": "End the shortcut with a letter, a digit or F1 to F12.",
@@ -968,7 +971,7 @@
     "notes": {
       "secureDesktop": "Ctrl+Alt+Del and Win+L cannot be blocked. From there anyone can still sign out or restart the PC, so use Win+L to protect your account.",
       "forgot": "Forgot the shortcut? Press Ctrl+Alt+Del and sign out or restart. PC Toolkit Pro always starts unlocked.",
-      "admin": "Windows that run as administrator still accept input. Turn on “Always run as administrator” in Settings to block them too.",
+      "admin": "Windows that run as administrator still accept input, and the word does not lock from them. Turn on “Always run as administrator” in Settings to change that.",
       "otherTools": "Some launchers, overlays and remote-control tools read the keyboard directly, so their own hotkeys can still work.",
       "history": "Activity History shows how long each lock lasted and how many presses it blocked, never which keys."
     }
