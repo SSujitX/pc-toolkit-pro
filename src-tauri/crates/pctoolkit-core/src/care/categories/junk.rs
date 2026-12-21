@@ -126,7 +126,6 @@ impl CareCategory for JunkCategory {
                 if !p.current_path.is_empty() {
                     ctx.current(ID, p.current_path);
                 }
-                ctx.found(ID, p.items_scanned);
             })
         });
         let scan = match scan {
@@ -142,8 +141,7 @@ impl CareCategory for JunkCategory {
         }
         let items: Vec<CareItem> = scan.rules.iter().filter(|r| is_offered(r)).map(to_item).collect();
         *OFFERED.lock().unwrap_or_else(|e| e.into_inner()) = Some(items.iter().map(|i| i.id.clone()).collect());
-        let total: u64 = items.iter().map(|i| i.count).sum();
-        ctx.found(ID, total);
+        ctx.found(ID, items.len() as u64);
         Ok(CareCategoryScan::from_items(ID, items))
     }
 
