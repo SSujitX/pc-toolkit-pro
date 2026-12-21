@@ -95,6 +95,15 @@ pub fn run() {
             commands::updates::get_app_update_notice,
             commands::updates::get_update_preferences,
             commands::updates::set_update_preferences,
+            commands::input_lock::get_input_lock_state,
+            commands::input_lock::check_input_lock_shortcut,
+            commands::input_lock::set_input_lock_settings,
+            commands::input_lock::lock_input,
+            commands::input_lock::unlock_input,
+            commands::mouse_jiggler::get_mouse_jiggler_state,
+            commands::mouse_jiggler::set_mouse_jiggler_settings,
+            commands::mouse_jiggler::start_mouse_jiggler,
+            commands::mouse_jiggler::stop_mouse_jiggler,
             commands::startup::list_startup_items_command,
             commands::startup::startup_item_action_command,
             commands::startup::get_startup_icons_command,
@@ -111,6 +120,7 @@ pub fn run() {
             setup_tray_icon(app.handle())?;
             commands::memory::start_auto_clean_scheduler(app.handle().clone());
             commands::updates::start_update_check_scheduler(app.handle().clone());
+            commands::input_lock::start_input_lock(app.handle().clone());
             // Started straight into the tray: the window is never shown, so trim WebView2 once
             // the page has loaded.
             if start_hidden {
