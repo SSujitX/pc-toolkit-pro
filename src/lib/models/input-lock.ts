@@ -13,12 +13,14 @@ export interface InputLockSettings {
   shortcut: InputLockShortcut;
   /** Lower-case letters and digits; empty = no unlock word. */
   unlockWord: string;
+  /** Typing the word in any program locks as well; without a word it does nothing. */
+  lockWithWord: boolean;
   blockKeyboard: boolean;
   blockMouseButtons: boolean;
-  blockMouseMove: boolean;
+  freezePointer: boolean;
 }
 
-export type LockHotkeyState = 'off' | 'registered' | 'unavailable';
+export type LockTriggerState = 'off' | 'ready' | 'unavailable';
 
 export type ShortcutCheck = 'ok' | 'unsupportedKey' | 'needsModifiers' | 'reserved';
 
@@ -27,7 +29,10 @@ export type UnlockWordCheck = 'ok' | 'tooShort' | 'tooLong' | 'unsupportedCharac
 export interface InputLockState {
   settings: InputLockSettings;
   locked: boolean;
-  hotkey: LockHotkeyState;
+  /** Locking with the shortcut from any program. */
+  hotkey: LockTriggerState;
+  /** Locking by typing the word in any program. */
+  word: LockTriggerState;
   available: boolean;
   elevated: boolean;
 }
