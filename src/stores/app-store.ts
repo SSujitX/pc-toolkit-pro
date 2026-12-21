@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia';
 import { PAGE_IDS, type PageId, createSidebarLayoutState } from '@/lib/models/application-shell';
+import type { PageSectionId } from '@/lib/models/command-search';
 import { appErrorCode, type AppErrorCode } from '@/lib/utils/errors';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
@@ -20,6 +21,10 @@ function resolveTheme(theme: ThemeMode): 'light' | 'dark' {
 export const useAppStore = defineStore('app', {
   state: () => ({
     currentPage: PAGE_IDS.monitor as PageId,
+    /** A place inside a page that was asked for along with it; the page takes it once. */
+    pageSection: null as { page: PageId; section: PageSectionId } | null,
+    /** The global search (Ctrl+K) is open. */
+    searchOpen: false,
     theme: 'light' as ThemeMode,
     /** When true, sidebar stays expanded. When false, rail + hover peek. */
     sidebarPinned: createSidebarLayoutState(
@@ -66,11 +71,25 @@ export const useAppStore = defineStore('app', {
       mq.addEventListener('change', onChange);
       this.mediaUnbind = () => mq.removeEventListener('change', onChange);
     },
-    navigate(page: PageId) {
+    navigate(page: PageId, section?: PageSectionId) {
       if (this.busyPages.includes(this.currentPage) && page !== this.currentPage) {
         return;
       }
+      this.pageSection = section ? { page, section } : null;
       this.currentPage = page;
+    },
+    /** Called by a page that has sections: returns the requested one, once. */
+    takePageSection(page: PageId): PageSectionId | null {
+      if (this.pageSection?.page !== page) return null;
+      const section = this.pageSection.section;
+      this.pageSection = null;
+      return section;
+    },
+    openSearch() {
+      this.searchOpen = true;
+    },
+    closeSearch() {
+      this.searchOpen = false;
     },
     /** Click the brand toggle: pin open or collapse to rail. */
     toggleSidebarPin() {
