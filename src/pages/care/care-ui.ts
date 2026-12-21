@@ -1,36 +1,20 @@
-import type { Component } from 'vue';
-import {
-  Download,
-  EyeOff,
-  HardDrive,
-  Link2Off,
-  PackageCheck,
-  Rocket,
-  ShieldCheck,
-  ShieldHalf,
-  Sparkles,
-  Trash2,
-  Wrench,
-} from '@lucide/vue';
-import type { CareCategoryId, CareItem } from '@/lib/models/care';
+import type { CareCategoryId, CareCategoryProgress, CareItem } from '@/lib/models/care';
 
 type Translate = (key: string, params?: Record<string, unknown>, plural?: number) => string;
 type HasKey = (key: string) => boolean;
 
-/** Page-local icon per Care category. */
-export const CARE_CATEGORY_ICONS: Record<CareCategoryId, Component> = {
-  privacy: EyeOff,
-  junk: Trash2,
-  shortcuts: Link2Off,
-  registry: Wrench,
-  startup: Rocket,
-  security: ShieldHalf,
-  protection: ShieldCheck,
-  windowsUpdate: Download,
-  software: PackageCheck,
-  diskHealth: HardDrive,
-  diskOptimize: Sparkles,
-};
+/** Colour of one ring segment; each segment is one check. */
+export type RingTone = 'off' | 'on' | 'running' | 'done' | 'found' | 'failed' | 'skipped';
+
+/** Blue = finished, amber = something to fix, exactly like the disk map. */
+export function progressTone(row: CareCategoryProgress): RingTone {
+  if (row.status === 'queued') return 'off';
+  if (row.status === 'running') return 'running';
+  if (row.state === 'issues' || row.state === 'attention') return 'found';
+  if (row.state === 'failed') return 'failed';
+  if (row.state === 'skipped' || row.state === 'notApplicable') return 'skipped';
+  return 'done';
+}
 
 export function categoryName(id: CareCategoryId, t: Translate): string {
   return t(`care.categories.${id}`);
