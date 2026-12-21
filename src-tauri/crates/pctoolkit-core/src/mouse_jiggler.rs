@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::history::{session_length_text, HistoryOutcome, HistoryWrite};
 use crate::shared::{CoreError, CoreResult};
 
 /// Inclusive setting ranges; the frontend reads them through [`JigglerLimits`].
@@ -810,6 +811,58 @@ fn run(stop: &AtomicBool, sink: &StatusSink, started_unix_ms: u64) {
             ..JigglerStatus::stopped()
         };
     });
+    let finished = mouse_jiggler_status();
+    let record = session_record(started_unix_ms, unix_ms(), finished.move_count, reason, finished.last_issue);
+    // The live test runs this loop for real; it must not write to the user's history.
+    if !cfg!(test) {
+        crate::history::append_history(record);
+    }
+}
+
+/// One Activity History record per run: how long it ran, how many moves Windows accepted and
+/// why it stopped. A run whose last move was ignored says so instead of looking clean.
+fn session_record(
+    started_unix_ms: u64,
+    finished_unix_ms: u64,
+    moves: u32,
+    reason: JigglerStopReason,
+    last_issue: Option<JigglerIssue>,
+) -> HistoryWrite {
+    let (started_at_ms, finished_at_ms) = (started_unix_ms as i64, finished_unix_ms as i64);
+    let stopped = match reason {
+        JigglerStopReason::User => "Stopped by you",
+        JigglerStopReason::TimeLimit => "Stopped by the time limit",
+        JigglerStopReason::Unavailable => "Stopped: the pointer or screen could not be read",
+    };
+    let mut detail_lines = vec![format!("Moves made: {moves}"), stopped.to_string()];
+    let blocked = last_issue == Some(JigglerIssue::Blocked);
+    if blocked {
+        detail_lines.push("Windows ignored the last move: an administrator window was in front.".into());
+    }
+    HistoryWrite {
+        category: "mouseJiggler".into(),
+        title_key: "history.titles.mouseJiggler".into(),
+        summary: format!(
+            "Ran for {}, {moves} {}",
+            session_length_text(started_at_ms, finished_at_ms),
+            if moves == 1 { "move" } else { "moves" }
+        ),
+        started_at_ms,
+        finished_at_ms,
+        outcome: match reason {
+            JigglerStopReason::Unavailable => HistoryOutcome::Failed,
+            _ if blocked => HistoryOutcome::CompletedWithWarnings,
+            _ => HistoryOutcome::Completed,
+        },
+        planned_bytes: None,
+        result_bytes: None,
+        selected_item_count: 0,
+        affected_item_count: 0,
+        failed_item_count: 0,
+        detail_lines,
+        action: "mouse_jiggler_session".into(),
+        detail: None,
+    }
 }
 
 #[cfg(test)]
@@ -999,6 +1052,23 @@ mod tests {
         idle.note_own_input(80_000);
         idle.note_user_active(80_500);
         assert_eq!(idle.user_idle_ms(81_000, 80_000), 1_000);
+    }
+
+    #[test]
+    fn a_session_is_recorded_with_its_moves_and_why_it_stopped() {
+        let record = session_record(10_000, 735_000, 18, JigglerStopReason::User, None);
+        assert_eq!(record.category, "mouseJiggler");
+        assert_eq!(record.summary, "Ran for 12 min 5 sec, 18 moves");
+        assert_eq!(record.detail_lines, ["Moves made: 18", "Stopped by you"]);
+        assert_eq!(record.outcome, HistoryOutcome::Completed);
+
+        let blocked = session_record(0, 60_000, 1, JigglerStopReason::TimeLimit, Some(JigglerIssue::Blocked));
+        assert_eq!(blocked.summary, "Ran for 1 min 0 sec, 1 move");
+        assert_eq!(blocked.outcome, HistoryOutcome::CompletedWithWarnings, "an ignored move is not a clean run");
+        assert_eq!(blocked.detail_lines.len(), 3);
+
+        let failed = session_record(0, 2_000, 0, JigglerStopReason::Unavailable, None);
+        assert_eq!(failed.outcome, HistoryOutcome::Failed);
     }
 
     /// Runs the real loop for a few seconds. Ignored by default: it moves the real pointer.
