@@ -2,12 +2,14 @@
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useAppStore } from '@/stores/app-store';
+import { useAppUpdateStore } from '@/stores/app-update-store';
 import { useMemoryCleanerStore } from '@/stores/memory-cleaner-store';
 import { useMonitorStore } from '@/stores/monitor-store';
 import { PAGE_IDS, type PageId } from '@/lib/models/application-shell';
 import PtSidebar from './components/pt-sidebar.vue';
 import PtWindowTitlebar from './components/pt-window-titlebar.vue';
 import PtErrorToast from './components/pt-error-toast.vue';
+import PtAboutDialog from './components/pt-about-dialog.vue';
 import { watchWindowVisibility } from '@/lib/services/window-visibility-service';
 import PtConfirmDialog from '@/components/custom/pt-confirm-dialog.vue';
 import MonitorPage from '@/pages/monitor/index.vue';
@@ -26,6 +28,10 @@ const { t } = useI18n();
 const app = useAppStore();
 const monitor = useMonitorStore();
 const memory = useMemoryCleanerStore();
+const updates = useAppUpdateStore();
+
+/** Settings carries a dot while a newly announced update has not been looked at. */
+const noticePages = computed<PageId[]>(() => (updates.noticeUnread ? [PAGE_IDS.settings] : []));
 
 const pageMap: Partial<Record<PageId, unknown>> = {
   [PAGE_IDS.monitor]: MonitorPage,
@@ -64,6 +70,8 @@ onMounted(() => {
     else stopVisibilityWatch = stop;
   });
   void memory.loadElevation();
+  // Announcements come from the Rust background check; nothing here touches the network.
+  void updates.startBackgroundWatch();
   // Idle preload secondary pages
   window.setTimeout(() => {
     void import('@/pages/cleaner/index.vue');
@@ -83,6 +91,7 @@ onBeforeUnmount(() => {
   stopVisibilityWatch?.();
   monitor.releasePolling();
   memory.releaseStatsPolling();
+  updates.stopBackgroundWatch();
 });
 
 // The layout slot follows the pinned state only; a hover peek overlays the workspace
@@ -107,6 +116,7 @@ watch(
       <PtSidebar
         :current-page="app.currentPage"
         :busy-pages="app.busyPages"
+        :notice-pages="noticePages"
         :pinned="app.sidebarPinned"
         :peeking="app.sidebarPeeking"
         @navigate="app.navigate"
@@ -129,6 +139,8 @@ watch(
       @cancel="memory.declineElevationContinue()"
       @dismiss="memory.dismissElevationPrompt()"
     />
+
+    <PtAboutDialog v-if="updates.dialogOpen" />
 
     <PtErrorToast />
   </div>
