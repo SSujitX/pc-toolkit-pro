@@ -92,6 +92,9 @@ pub fn run() {
             commands::uninstaller::focus_uninstaller_window,
             commands::uninstaller::dismiss_removed_program_command,
             commands::settings::open_app_data_folder,
+            commands::updates::get_app_update_notice,
+            commands::updates::get_update_preferences,
+            commands::updates::set_update_preferences,
             commands::startup::list_startup_items_command,
             commands::startup::startup_item_action_command,
             commands::startup::get_startup_icons_command,
@@ -107,6 +110,7 @@ pub fn run() {
             // real icon; FE attaches the full menu after Vue mounts).
             setup_tray_icon(app.handle())?;
             commands::memory::start_auto_clean_scheduler(app.handle().clone());
+            commands::updates::start_update_check_scheduler(app.handle().clone());
             // Started straight into the tray: the window is never shown, so trim WebView2 once
             // the page has loaded.
             if start_hidden {
