@@ -186,3 +186,10 @@ label {
   -webkit-app-region: no-drag;
   app-region: no-drag;
 }
+/* WebView2 treats app-region drag areas as window caption and stops sending mouse events to the
+   page there. While the sidebar is hover-peeking, its brand row (and any chrome it overlays)
+   would then fire mouseleave and collapse it before the pointer reaches the pin toggle. */
+:root[data-sidebar-peeking] [data-tauri-drag-region] {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
