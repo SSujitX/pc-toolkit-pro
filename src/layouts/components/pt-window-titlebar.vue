@@ -1,16 +1,42 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { Clock3, HardDrive, Minus, Square, X } from '@lucide/vue';
+import { CircleArrowDown, Clock3, HardDrive, Minus, Square, X } from '@lucide/vue';
 import { ApplicationWindowService } from '@/lib/services/application-window-service';
 import { formatBytes, formatUptime } from '@/lib/utils/format';
 import { displayedMemoryPercent } from '@/lib/models/memory-cleaner';
 import { useMemoryCleanerStore } from '@/stores/memory-cleaner-store';
 import { useMonitorStore } from '@/stores/monitor-store';
+import { useAppUpdateStore } from '@/stores/app-update-store';
+import { APP_UPDATE_STATUS_IDS } from '@/lib/models/app-update';
 
 const { t } = useI18n();
 const monitor = useMonitorStore();
 const memory = useMemoryCleanerStore();
+const updates = useAppUpdateStore();
+
+/** Titlebar update chip: present while a newer version is known, until it is installed. */
+const updateChip = computed(() => {
+  const version = updates.pendingVersion;
+  if (!version) return null;
+  const percent = updates.downloadPercent;
+  switch (updates.status) {
+    case APP_UPDATE_STATUS_IDS.downloading:
+      return {
+        title: t('updates.chipDownloading'),
+        value: percent === null ? `v${version}` : `${Math.round(percent)}%`,
+        percent: percent ?? 0,
+      };
+    case APP_UPDATE_STATUS_IDS.downloaded:
+    case APP_UPDATE_STATUS_IDS.installing:
+      return { title: t('updates.chipReady'), value: t('updates.chipInstall'), percent: null };
+    case APP_UPDATE_STATUS_IDS.restartRequired:
+    case APP_UPDATE_STATUS_IDS.restarting:
+      return { title: t('updates.chipReady'), value: t('updates.chipRestart'), percent: null };
+    default:
+      return { title: t('updates.chipAvailable'), value: `v${version}`, percent: null };
+  }
+});
 
 const uptimeLabel = computed(() => formatUptime(monitor.snapshot?.uptimeSeconds ?? 0));
 const diskFree = computed(() =>
@@ -46,6 +72,27 @@ async function optimizeFromGauge() {
 <template>
   <div class="titlebar" data-tauri-drag-region>
     <div class="chrome" data-tauri-drag-region="false">
+      <button
+        v-if="updateChip"
+        type="button"
+        class="status-chip update-chip"
+        :class="{ unread: updates.noticeUnread }"
+        :title="t('updates.chipHint', { version: updates.pendingVersion ?? '' })"
+        :aria-label="t('updates.chipHint', { version: updates.pendingVersion ?? '' })"
+        @click.stop="updates.openDialog()"
+      >
+        <CircleArrowDown :size="15" :stroke-width="1.9" aria-hidden="true" />
+        <div class="status-body">
+          <div class="status-text">
+            <span class="status-title">{{ updateChip.title }}</span>
+            <span class="status-value">{{ updateChip.value }}</span>
+          </div>
+          <div v-if="updateChip.percent !== null" class="meter" aria-hidden="true">
+            <span :style="{ width: `${updateChip.percent}%` }" />
+          </div>
+        </div>
+      </button>
+
       <div class="status-chip" :title="t('titlebar.uptimeHint')">
         <Clock3 :size="14" :stroke-width="1.75" aria-hidden="true" />
         <div class="status-body">
@@ -145,6 +192,42 @@ async function optimizeFromGauge() {
 }
 .status-chip.disk {
   width: 210px;
+}
+/* Same footprint language as the status chips, tinted so a pending update reads at a glance. */
+.update-chip {
+  width: auto;
+  min-width: 132px;
+  max-width: 180px;
+  border-color: color-mix(in oklab, var(--primary) 35%, var(--border));
+  background: color-mix(in oklab, var(--primary) 8%, var(--card));
+  color: var(--primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.update-chip:hover {
+  border-color: color-mix(in oklab, var(--primary) 60%, var(--border));
+  background: color-mix(in oklab, var(--primary) 13%, var(--card));
+}
+.update-chip .status-title {
+  color: var(--primary);
+}
+/* Unread: a soft halo until the user opens the dialog once (no motion). */
+.update-chip.unread {
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--primary) 18%, transparent);
+}
+/* Near the 1000px minimum window width (sidebar pinned) the labelled chip would push the
+   status chips off the left edge; keep just the icon there (the title attribute still names it). */
+@media (max-width: 1120px) {
+  .update-chip {
+    width: 40px;
+    min-width: 40px;
+    justify-content: center;
+    padding: 0;
+  }
+  .update-chip .status-body {
+    display: none;
+  }
 }
 .status-body {
   display: flex;

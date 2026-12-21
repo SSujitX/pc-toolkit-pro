@@ -1,11 +1,16 @@
 import { getVersion } from '@tauri-apps/api/app';
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import type { DownloadEvent, Update } from '@tauri-apps/plugin-updater';
 
 import {
+  APP_UPDATE_AVAILABLE_EVENT,
   APP_UPDATE_CHECK_TIMEOUT_MS,
   APP_UPDATE_DOWNLOAD_TIMEOUT_MS,
   type AppUpdateDownloadProgress,
   type AppUpdateInfo,
+  type AppUpdateNotice,
+  type AppUpdatePreferences,
 } from '@/lib/models/app-update';
 
 export class AppUpdateService {
@@ -15,6 +20,36 @@ export class AppUpdateService {
 
   static currentVersion(): Promise<string> {
     return getVersion();
+  }
+
+  static getPreferences(): Promise<AppUpdatePreferences> {
+    return invoke('get_update_preferences');
+  }
+
+  static setPreferences(preferences: AppUpdatePreferences): Promise<AppUpdatePreferences> {
+    return invoke('set_update_preferences', { preferences });
+  }
+
+  /**
+   * Follow the Rust background check. Listens before reading the current notice (the first
+   * check may finish before the page mounts) and drops stale revisions.
+   */
+  static async watchNotices(handler: (notice: AppUpdateNotice) => void): Promise<() => void> {
+    let revision = -1;
+    const accept = (notice: AppUpdateNotice) => {
+      if (notice.revision <= revision) return;
+      revision = notice.revision;
+      handler(notice);
+    };
+    const unlisten = await listen<AppUpdateNotice>(APP_UPDATE_AVAILABLE_EVENT, (event) =>
+      accept(event.payload)
+    );
+    try {
+      accept(await invoke<AppUpdateNotice>('get_app_update_notice'));
+    } catch {
+      // The event still delivers later announcements.
+    }
+    return unlisten;
   }
 
   static check(): Promise<AppUpdateInfo | null> {

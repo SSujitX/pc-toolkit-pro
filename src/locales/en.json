@@ -958,6 +958,12 @@
     "installFailed": "Install failed",
     "restartFailed": "Restart failed",
     "developedBy": "Developed by",
+    "updateReady": "v{version} available",
+    "skipVersion": "Skip version {version}",
+    "skippedVersion": "Version {version} is skipped.",
+    "unskipVersion": "Show it again",
+    "autoUpdate": "Check for updates automatically",
+    "autoUpdateBody": "Look for a newer signed release in the background and show it in the title bar. Nothing downloads until you choose to.",
     "groups": {
       "general": "General",
       "support": "Support",
@@ -995,7 +1001,17 @@
     "sleep": "Sleep",
     "lock": "Lock",
     "tooltip": "RAM {ram}% · CPU {cpu}%",
-    "tooltipGpu": "RAM {ram}% · CPU {cpu}% · GPU {gpu}%"
+    "tooltipGpu": "RAM {ram}% · CPU {cpu}% · GPU {gpu}%",
+    "updateAvailable": "Update available — v{version}"
+  },
+  "updates": {
+    "navNotice": "Update available",
+    "chipAvailable": "Update available",
+    "chipDownloading": "Downloading update",
+    "chipReady": "Update ready",
+    "chipInstall": "Install now",
+    "chipRestart": "Restart to finish",
+    "chipHint": "PC Toolkit Pro {version} is available. Open to see what's new and update."
   },
   "care": {
     "categories": {
