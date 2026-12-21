@@ -34,6 +34,71 @@ const VK_RMENU: u32 = 0xA5;
 /// example while the secure desktop was showing.
 const KEY_IDLE_RESET_MS: u32 = 1500;
 
+/// Longest unlock word, in key presses.
+pub const UNLOCK_WORD_MAX_KEYS: usize = 32;
+/// A pause this long while typing the unlock word starts it over.
+const WORD_IDLE_RESET_MS: u32 = 5000;
+/// How often the hooks are put back at the front of the hook chain while locked.
+#[cfg(windows)]
+const HOOK_REFRESH_MS: u32 = 1000;
+
+/// What one lock held back. Counts only: which keys were pressed is never kept.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LockStats {
+    /// Swallowed key presses; auto-repeat and the keys that unlocked are not counted.
+    pub blocked_keys: u32,
+    pub blocked_clicks: u32,
+    /// Swallowed wheel steps, vertical and horizontal.
+    pub blocked_scrolls: u32,
+}
+
+/// Reported to the owner after every lock and unlock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockChange {
+    Locked,
+    Unlocked(LockStats),
+}
+
+/// A word typed key by key (letters and digits) that unlocks, as an alternative to the shortcut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnlockWord {
+    keys: [u8; UNLOCK_WORD_MAX_KEYS],
+    len: u8,
+}
+
+impl UnlockWord {
+    /// `keys` are the virtual-key codes of `0`–`9` / `A`–`Z` in typing order. `None` when the
+    /// word is empty, too long, or contains another key.
+    pub fn new(keys: &[u32]) -> Option<Self> {
+        if keys.is_empty() || keys.len() > UNLOCK_WORD_MAX_KEYS || !keys.iter().all(|vk| is_word_key(*vk)) {
+            return None;
+        }
+        let mut stored = [0u8; UNLOCK_WORD_MAX_KEYS];
+        for (slot, vk) in stored.iter_mut().zip(keys) {
+            *slot = *vk as u8;
+        }
+        Some(Self { keys: stored, len: keys.len() as u8 })
+    }
+
+    fn keys(&self) -> &[u8] {
+        &self.keys[..usize::from(self.len)]
+    }
+}
+
+/// Top-row digits and letters.
+fn is_word_key(vk: u32) -> bool {
+    matches!(vk, 0x30..=0x39 | 0x41..=0x5A)
+}
+
+/// The key a press contributes to the unlock word; numeric-keypad digits count as digits.
+fn word_key(vk: u32) -> Option<u8> {
+    match vk {
+        0x60..=0x69 => Some((vk - 0x30) as u8),
+        _ if is_word_key(vk) => Some(vk as u8),
+        _ => None,
+    }
+}
+
 /// Modifiers plus one main key. Pressing it locks (global hotkey) and unlocks (seen by the hook).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LockShortcut {
@@ -47,6 +112,8 @@ pub struct LockShortcut {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InputLockConfig {
     pub shortcut: LockShortcut,
+    /// Optional word that also unlocks when typed while locked.
+    pub unlock_word: Option<UnlockWord>,
     /// Register the shortcut as a global hotkey that locks. Unlocking never depends on this.
     pub hotkey_enabled: bool,
     pub block_keyboard: bool,
@@ -129,9 +196,10 @@ pub struct KeyVerdict {
 
 /// Keyboard policy while locked: which events to swallow and when the unlock shortcut was typed.
 ///
-/// The shortcut counts when its main key goes down with exactly its modifiers held, and unlocking
-/// happens when that key is released, so no auto-repeat of it reaches the foreground program
-/// afterwards. A key the system saw go down before the lock keeps its release (otherwise the
+/// The shortcut counts when its main key goes down with exactly its modifiers held; the unlock
+/// word counts when its last key goes down after the rest were typed in order (fresh presses
+/// only, so a held key never types it). Unlocking happens when that final key is released, so no
+/// auto-repeat of it reaches the foreground program afterwards. A key the system saw go down before the lock keeps its release (otherwise the
 /// system would consider it stuck); a key whose press was swallowed has its release swallowed too.
 #[derive(Debug, Clone)]
 pub struct KeyTracker {
@@ -140,14 +208,26 @@ pub struct KeyTracker {
     held_before_lock: KeySet,
     swallowed: KeySet,
     modifiers: u8,
-    main_down: bool,
-    armed: bool,
+    /// Keys currently held, to tell a fresh press from auto-repeat.
+    down: KeySet,
+    /// The key whose release unlocks, once the shortcut or the word was completed.
+    armed: Option<u32>,
+    unlock_word: Option<UnlockWord>,
+    /// The most recent word keys, at most as many as the word is long.
+    typed: [u8; UNLOCK_WORD_MAX_KEYS],
+    typed_len: usize,
     last_event_ms: Option<u32>,
+    blocked_presses: u32,
 }
 
 impl KeyTracker {
     /// `is_down` reports the system key state at lock time (nothing has been swallowed yet).
-    pub fn new(shortcut: LockShortcut, block_keyboard: bool, is_down: impl Fn(u32) -> bool) -> Self {
+    pub fn new(
+        shortcut: LockShortcut,
+        unlock_word: Option<UnlockWord>,
+        block_keyboard: bool,
+        is_down: impl Fn(u32) -> bool,
+    ) -> Self {
         let mut held_before_lock = KeySet::default();
         // 1..=7 are mouse buttons and reserved codes, not keyboard keys.
         for vk in 8..256 {
@@ -164,13 +244,22 @@ impl KeyTracker {
         Self {
             shortcut,
             block_keyboard,
-            main_down: held_before_lock.contains(shortcut.vk),
+            down: held_before_lock,
             held_before_lock,
             swallowed: KeySet::default(),
             modifiers,
-            armed: false,
+            armed: None,
+            unlock_word,
+            typed: [0; UNLOCK_WORD_MAX_KEYS],
+            typed_len: 0,
             last_event_ms: None,
+            blocked_presses: 0,
         }
+    }
+
+    /// Key presses swallowed so far (see `LockStats::blocked_keys`).
+    pub fn blocked_presses(&self) -> u32 {
+        self.blocked_presses
     }
 
     fn shortcut_modifiers_held(&self) -> bool {
@@ -180,13 +269,37 @@ impl KeyTracker {
             && self.modifiers & WIN_BITS == 0
     }
 
+    /// Records a fresh press for the unlock word; true when it completes the word.
+    fn completes_word(&mut self, vk: u32) -> bool {
+        let Some(word) = self.unlock_word else {
+            return false;
+        };
+        let Some(key) = word_key(vk) else {
+            // Anything that is not part of a word (Space, Enter, Backspace, …) starts it over.
+            self.typed_len = 0;
+            return false;
+        };
+        let wanted = word.keys();
+        if self.typed_len == wanted.len() {
+            self.typed.copy_within(1..self.typed_len, 0);
+            self.typed_len -= 1;
+        }
+        self.typed[self.typed_len] = key;
+        self.typed_len += 1;
+        self.typed[..self.typed_len] == *wanted
+    }
+
     /// `time_ms` is the event tick count (wraps; only differences are used).
     pub fn on_key(&mut self, vk: u32, down: bool, time_ms: u32) -> KeyVerdict {
         if let Some(last) = self.last_event_ms {
-            if time_ms.wrapping_sub(last) > KEY_IDLE_RESET_MS {
+            let gap = time_ms.wrapping_sub(last);
+            if gap > KEY_IDLE_RESET_MS {
                 self.modifiers = 0;
-                self.main_down = false;
-                self.armed = false;
+                self.down = KeySet::default();
+                self.armed = None;
+            }
+            if gap > WORD_IDLE_RESET_MS {
+                self.typed_len = 0;
             }
         }
         self.last_event_ms = Some(time_ms);
@@ -195,20 +308,25 @@ impl KeyTracker {
         let bit = modifier_bit(vk);
 
         if down {
-            let mut block = self.block_keyboard;
+            // Only a fresh press counts; the repeat of a key held since the lock began must not
+            // unlock again straight away, and a held key must not type the word.
+            let fresh = !self.down.contains(vk);
+            self.down.insert(vk);
             if let Some(bit) = bit {
                 self.modifiers |= bit;
-            } else if is_main {
-                // Only a fresh press counts; the repeat of a key held since the lock began must
-                // not unlock again straight away.
-                if !self.main_down && self.shortcut_modifiers_held() {
-                    self.armed = true;
+            } else if fresh {
+                let shortcut = is_main && self.shortcut_modifiers_held();
+                if self.completes_word(vk) || shortcut {
+                    self.armed = Some(vk);
                 }
-                self.main_down = true;
-                block |= self.armed;
             }
+            // The completing key is never typed into the foreground program.
+            let block = self.block_keyboard || self.armed == Some(vk);
             if block && !self.held_before_lock.contains(vk) {
                 self.swallowed.insert(vk);
+            }
+            if block && fresh && self.armed != Some(vk) {
+                self.blocked_presses = self.blocked_presses.saturating_add(1);
             }
             return KeyVerdict { block, unlock: false };
         }
@@ -216,10 +334,10 @@ impl KeyTracker {
         if let Some(bit) = bit {
             self.modifiers &= !bit;
         }
-        let mut unlock = false;
-        if is_main {
-            self.main_down = false;
-            unlock = std::mem::take(&mut self.armed);
+        self.down.remove(vk);
+        let unlock = self.armed == Some(vk);
+        if unlock {
+            self.armed = None;
         }
         self.held_before_lock.remove(vk);
         KeyVerdict { block: self.swallowed.remove(vk), unlock }
@@ -243,23 +361,39 @@ pub struct MouseTracker {
     block_buttons: bool,
     block_move: bool,
     swallowed_buttons: u8,
+    blocked_clicks: u32,
+    blocked_scrolls: u32,
 }
 
 impl MouseTracker {
     pub fn new(block_buttons: bool, block_move: bool) -> Self {
-        Self { block_buttons, block_move, swallowed_buttons: 0 }
+        Self { block_buttons, block_move, swallowed_buttons: 0, blocked_clicks: 0, blocked_scrolls: 0 }
+    }
+
+    pub fn blocked_clicks(&self) -> u32 {
+        self.blocked_clicks
+    }
+
+    pub fn blocked_scrolls(&self) -> u32 {
+        self.blocked_scrolls
     }
 
     /// Returns whether to swallow the event.
     pub fn on_event(&mut self, event: MouseEvent) -> bool {
         match event {
             MouseEvent::Move => self.block_move,
-            MouseEvent::Wheel => self.block_buttons,
+            MouseEvent::Wheel => {
+                if self.block_buttons {
+                    self.blocked_scrolls = self.blocked_scrolls.saturating_add(1);
+                }
+                self.block_buttons
+            }
             MouseEvent::Button { button, down } => {
                 let bit = 1u8 << (button & 7);
                 if down {
                     if self.block_buttons {
                         self.swallowed_buttons |= bit;
+                        self.blocked_clicks = self.blocked_clicks.saturating_add(1);
                     }
                     self.block_buttons
                 } else {
@@ -292,11 +426,11 @@ mod windows_impl {
         MOD_NOREPEAT, MOD_SHIFT,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, GetMessageW, PeekMessageW, PostThreadMessageW, SetWindowsHookExW,
-        UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, WH_KEYBOARD_LL,
-        WH_MOUSE_LL, WM_APP, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
-        WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP,
-        WM_SYSKEYDOWN, WM_USER, WM_XBUTTONDOWN, WM_XBUTTONUP,
+        CallNextHookEx, GetMessageW, KillTimer, PeekMessageW, PostThreadMessageW, SetTimer,
+        SetWindowsHookExW, UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE,
+        WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+        WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN,
+        WM_RBUTTONUP, WM_SYSKEYDOWN, WM_TIMER, WM_USER, WM_XBUTTONDOWN, WM_XBUTTONUP,
     };
 
     const HOTKEY_ID: i32 = 1;
@@ -330,9 +464,9 @@ mod windows_impl {
     }
 
     impl InputLock {
-        /// Starts the hook thread. `on_change(locked)` runs on that thread after every lock and
-        /// unlock and must return quickly (input is delayed while it runs).
-        pub fn start(on_change: impl Fn(bool) + Send + 'static) -> PlatformResult<Self> {
+        /// Starts the hook thread. `on_change` runs on that thread after every lock and unlock
+        /// and must return quickly (input is delayed while it runs).
+        pub fn start(on_change: impl Fn(LockChange) + Send + 'static) -> PlatformResult<Self> {
             let (command_tx, command_rx) = mpsc::channel();
             let (ready_tx, ready_rx) = mpsc::channel();
             let locked = Arc::new(AtomicBool::new(false));
@@ -395,8 +529,14 @@ mod windows_impl {
         hotkey_registered: bool,
         keyboard_hook: Option<HHOOK>,
         mouse_hook: Option<HHOOK>,
+        /// Thread timer that drives `refresh_hooks`; 0 while unlocked.
+        refresh_timer: usize,
         locked: Arc<AtomicBool>,
-        on_change: Box<dyn Fn(bool) + Send>,
+        on_change: Box<dyn Fn(LockChange) + Send>,
+    }
+
+    fn module_handle() -> Option<HINSTANCE> {
+        unsafe { GetModuleHandleW(None) }.ok().map(|module| HINSTANCE(module.0))
     }
 
     impl Worker {
@@ -436,7 +576,7 @@ mod windows_impl {
             let Some(config) = self.config.filter(InputLockConfig::blocks_anything) else {
                 return Err("input lock is not configured".into());
             };
-            let keys = KeyTracker::new(config.shortcut, config.block_keyboard, |vk| {
+            let keys = KeyTracker::new(config.shortcut, config.unlock_word, config.block_keyboard, |vk| {
                 // The sign bit is set while the key is down.
                 let state = unsafe { GetAsyncKeyState(vk as i32) };
                 state < 0
@@ -444,8 +584,7 @@ mod windows_impl {
             let mouse = MouseTracker::new(config.block_mouse_buttons, config.block_mouse_move);
             HOOK_STATE.with(|state| *state.borrow_mut() = Some(HookState { keys, mouse }));
 
-            let module: Option<HINSTANCE> =
-                unsafe { GetModuleHandleW(None) }.ok().map(|module| HINSTANCE(module.0));
+            let module = module_handle();
             // The keyboard hook is always installed: it is the only way back out.
             let keyboard = match unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), module, 0) } {
                 Ok(hook) => hook,
@@ -465,9 +604,32 @@ mod windows_impl {
                 }
             }
             self.keyboard_hook = Some(keyboard);
+            // Without a window the timer posts WM_TIMER to this thread's queue.
+            self.refresh_timer = unsafe { SetTimer(None, 0, HOOK_REFRESH_MS, None) };
             self.locked.store(true, Ordering::SeqCst);
-            (self.on_change)(true);
+            (self.on_change)(LockChange::Locked);
             Ok(())
+        }
+
+        /// Puts the hooks back at the front of the hook chain. Windows calls the newest
+        /// low-level hook first, so a program that installs its own hook after the lock began
+        /// (launchers, hotkey tools, input methods) would otherwise handle every key before the
+        /// lock can swallow it. The replacement is installed before the old hook is removed, and
+        /// no callback runs in between, so nothing slips through and no event is handled twice.
+        fn refresh_hooks(&mut self) {
+            let module = module_handle();
+            if let Some(old) = self.keyboard_hook {
+                if let Ok(new) = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), module, 0) } {
+                    let _ = unsafe { UnhookWindowsHookEx(old) };
+                    self.keyboard_hook = Some(new);
+                }
+            }
+            if let Some(old) = self.mouse_hook {
+                if let Ok(new) = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), module, 0) } {
+                    let _ = unsafe { UnhookWindowsHookEx(old) };
+                    self.mouse_hook = Some(new);
+                }
+            }
         }
 
         fn unlock(&mut self) {
@@ -478,9 +640,20 @@ mod windows_impl {
             if let Some(mouse) = self.mouse_hook.take() {
                 let _ = unsafe { UnhookWindowsHookEx(mouse) };
             }
-            HOOK_STATE.with(|state| *state.borrow_mut() = None);
+            if self.refresh_timer != 0 {
+                let _ = unsafe { KillTimer(None, self.refresh_timer) };
+                self.refresh_timer = 0;
+            }
+            let stats = HOOK_STATE
+                .with(|state| state.borrow_mut().take())
+                .map(|state| LockStats {
+                    blocked_keys: state.keys.blocked_presses(),
+                    blocked_clicks: state.mouse.blocked_clicks(),
+                    blocked_scrolls: state.mouse.blocked_scrolls(),
+                })
+                .unwrap_or_default();
             self.locked.store(false, Ordering::SeqCst);
-            (self.on_change)(false);
+            (self.on_change)(LockChange::Unlocked(stats));
         }
     }
 
@@ -488,7 +661,7 @@ mod windows_impl {
         commands: Receiver<Command>,
         ready: Sender<u32>,
         locked: Arc<AtomicBool>,
-        on_change: Box<dyn Fn(bool) + Send>,
+        on_change: Box<dyn Fn(LockChange) + Send>,
     ) {
         let mut message = MSG::default();
         // Create this thread's message queue before its id is handed out, so no posted wake-up
@@ -501,6 +674,7 @@ mod windows_impl {
             hotkey_registered: false,
             keyboard_hook: None,
             mouse_hook: None,
+            refresh_timer: 0,
             locked,
             on_change,
         };
@@ -512,6 +686,8 @@ mod windows_impl {
                     }
                 }
                 WM_UNLOCK_REQUESTED => worker.unlock(),
+                // A tick left in the queue after an unlock finds no hooks and does nothing.
+                WM_TIMER => worker.refresh_hooks(),
                 WM_COMMAND_READY => loop {
                     match commands.try_recv() {
                         Ok(Command::Configure(config, reply)) => {
@@ -603,12 +779,19 @@ mod live_tests {
     use super::*;
     use std::sync::mpsc;
     use std::time::Duration;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
+        GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
         VIRTUAL_KEY,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, PeekMessageW, SetWindowsHookExW, UnhookWindowsHookEx, KBDLLHOOKSTRUCT, MSG, PM_REMOVE,
+        WH_KEYBOARD_LL, WM_KEYDOWN,
     };
 
     const VK_F11: u32 = 0x7A;
+    const VK_F13: u32 = 0x7C;
     const WAIT: Duration = Duration::from_secs(3);
 
     fn key(vk: u32, down: bool) -> INPUT {
@@ -644,13 +827,14 @@ mod live_tests {
     #[ignore = "installs real input hooks and injects a shortcut for a moment"]
     fn locks_and_unlocks_through_the_handle_the_shortcut_and_the_hotkey() {
         let (changes_tx, changes) = mpsc::channel();
-        let lock = InputLock::start(move |locked| {
-            let _ = changes_tx.send(locked);
+        let lock = InputLock::start(move |change| {
+            let _ = changes_tx.send(change == LockChange::Locked);
         })
         .expect("hook thread starts");
         // Typing stays untouched; only buttons and wheel are held back while locked.
         let config = InputLockConfig {
             shortcut: LockShortcut { ctrl: true, alt: true, shift: true, vk: VK_F11 },
+            unlock_word: None,
             hotkey_enabled: true,
             block_keyboard: false,
             block_mouse_buttons: true,
@@ -679,6 +863,139 @@ mod live_tests {
             assert_eq!(changes.recv_timeout(WAIT), Ok(false), "the shortcut unlocks again");
         }
     }
+
+    fn send(inputs: &[INPUT]) {
+        let sent = unsafe { SendInput(inputs, std::mem::size_of::<INPUT>() as i32) };
+        assert_eq!(sent as usize, inputs.len());
+        std::thread::sleep(Duration::from_millis(80));
+    }
+
+    fn is_down(vk: u32) -> bool {
+        let state = unsafe { GetAsyncKeyState(vk as i32) };
+        state < 0
+    }
+
+    fn press(vk: u32) {
+        send(&[key(vk, true)]);
+        send(&[key(vk, false)]);
+    }
+
+    /// Windows drops injected keys while an elevated window is in front of a non-elevated
+    /// process, and the keyboard tests cannot tell that apart from a working lock.
+    fn injected_keys_arrive() -> bool {
+        send(&[key(VK_F13, true)]);
+        let arrived = is_down(VK_F13);
+        send(&[key(VK_F13, false)]);
+        if !arrived {
+            eprintln!("skipped: an elevated window is in front, so injected keys are dropped");
+        }
+        arrived
+    }
+
+    fn keyboard_only() -> InputLockConfig {
+        InputLockConfig {
+            shortcut: LockShortcut { ctrl: true, alt: true, shift: true, vk: VK_F11 },
+            unlock_word: None,
+            hotkey_enabled: false,
+            block_keyboard: true,
+            block_mouse_buttons: false,
+            block_mouse_move: false,
+        }
+    }
+
+    #[test]
+    #[ignore = "installs a real keyboard hook and presses the Windows key for a moment"]
+    fn a_keyboard_lock_swallows_ordinary_keys_and_the_windows_key() {
+        use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+        const VK_ESCAPE: u32 = 0x1B;
+
+        let (changes_tx, changes) = mpsc::channel();
+        let lock = InputLock::start(move |change| {
+            let _ = changes_tx.send(change);
+        })
+        .expect("hook thread starts");
+        lock.configure(keyboard_only()).expect("configure answers");
+        if !injected_keys_arrive() {
+            return;
+        }
+        lock.lock().expect("hooks install");
+        assert_eq!(changes.recv_timeout(WAIT), Ok(LockChange::Locked));
+        let before = unsafe { GetForegroundWindow() };
+
+        // A swallowed press never reaches the system key state.
+        send(&[key(VK_F13, true)]);
+        let ordinary_seen = is_down(VK_F13);
+        send(&[key(VK_F13, false)]);
+        send(&[key(VK_LWIN, true)]);
+        let windows_seen = is_down(VK_LWIN);
+        send(&[key(VK_LWIN, false)]);
+        std::thread::sleep(Duration::from_millis(900));
+        let after = unsafe { GetForegroundWindow() };
+
+        lock.unlock().expect("unlock answers");
+        if after != before {
+            // Start opened: close it again before failing.
+            press(VK_ESCAPE);
+        }
+        assert!(!ordinary_seen, "an ordinary key reached the system");
+        assert!(!windows_seen, "the Windows key reached the system");
+        assert_eq!(before, after, "the foreground window changed (Start opened, or the user switched windows)");
+        let stats = LockStats { blocked_keys: 2, blocked_clicks: 0, blocked_scrolls: 0 };
+        assert_eq!(changes.recv_timeout(WAIT), Ok(LockChange::Unlocked(stats)));
+    }
+
+    static FOREIGN_HOOK_SAW: AtomicU32 = AtomicU32::new(0);
+
+    /// Stands in for another program's keyboard hook (a launcher, a hotkey tool, an input method).
+    unsafe extern "system" fn foreign_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        if code >= 0 && lparam.0 != 0 {
+            let info = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+            if info.vkCode == VK_F13 && wparam.0 as u32 == WM_KEYDOWN {
+                FOREIGN_HOOK_SAW.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        CallNextHookEx(None, code, wparam, lparam)
+    }
+
+    #[test]
+    #[ignore = "installs real keyboard hooks and blocks the keyboard for about two seconds"]
+    fn a_hook_installed_after_the_lock_began_is_overtaken_by_the_refresh() {
+        let lock = InputLock::start(|_| {}).expect("hook thread starts");
+        lock.configure(keyboard_only()).expect("configure answers");
+        if !injected_keys_arrive() {
+            return;
+        }
+        lock.lock().expect("hooks install");
+
+        let (ready_tx, ready) = mpsc::channel();
+        let (done_tx, done) = mpsc::channel::<()>();
+        let foreign = std::thread::spawn(move || {
+            let hook = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(foreign_proc), None, 0) }
+                .expect("the second hook installs");
+            let _ = ready_tx.send(());
+            // Low-level hooks are called while their thread pumps messages.
+            let mut message = MSG::default();
+            while done.try_recv().is_err() {
+                while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {}
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let _ = unsafe { UnhookWindowsHookEx(hook) };
+        });
+        ready.recv_timeout(WAIT).expect("the second hook is ready");
+
+        FOREIGN_HOOK_SAW.store(0, Ordering::SeqCst);
+        press(VK_F13);
+        let seen_while_in_front = FOREIGN_HOOK_SAW.load(Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(u64::from(HOOK_REFRESH_MS) + 400));
+        press(VK_F13);
+        let seen_after_refresh = FOREIGN_HOOK_SAW.load(Ordering::SeqCst) - seen_while_in_front;
+
+        lock.unlock().expect("unlock answers");
+        let _ = done_tx.send(());
+        let _ = foreign.join();
+        assert_eq!(seen_while_in_front, 1, "a newer hook is called before the lock");
+        assert_eq!(seen_after_refresh, 0, "after a refresh the lock swallows the key first");
+    }
 }
 
 /// Non-Windows builds have no input lock; every call reports `Unsupported`.
@@ -687,7 +1004,7 @@ pub struct InputLock;
 
 #[cfg(not(windows))]
 impl InputLock {
-    pub fn start(_on_change: impl Fn(bool) + Send + 'static) -> PlatformResult<Self> {
+    pub fn start(_on_change: impl Fn(LockChange) + Send + 'static) -> PlatformResult<Self> {
         Err(PlatformError::Unsupported)
     }
     pub fn is_locked(&self) -> bool {
@@ -717,7 +1034,123 @@ mod tests {
 
     fn tracker(block_keyboard: bool, held: &[u32]) -> KeyTracker {
         let held = held.to_vec();
-        KeyTracker::new(shortcut(), block_keyboard, move |vk| held.contains(&vk))
+        KeyTracker::new(shortcut(), None, block_keyboard, move |vk| held.contains(&vk))
+    }
+
+    const VK_Y: u32 = 0x59;
+    const VK_E: u32 = 0x45;
+    const VK_S: u32 = 0x53;
+    const VK_1: u32 = 0x31;
+    const VK_NUMPAD1: u32 = 0x61;
+    const VK_SPACE: u32 = 0x20;
+
+    fn word_tracker(word: &[u32], block_keyboard: bool, held: &[u32]) -> KeyTracker {
+        let held = held.to_vec();
+        KeyTracker::new(shortcut(), UnlockWord::new(word), block_keyboard, move |vk| held.contains(&vk))
+    }
+
+    /// Press and release each key in turn, 100 ms apart; returns the last release verdict.
+    fn type_keys(keys: &mut KeyTracker, sequence: &[u32], start_ms: u32) -> KeyVerdict {
+        let mut last = KeyVerdict { block: false, unlock: false };
+        for (index, vk) in sequence.iter().enumerate() {
+            let at = start_ms + index as u32 * 100;
+            assert!(!keys.on_key(*vk, true, at).unlock, "a press never unlocks by itself");
+            last = keys.on_key(*vk, false, at + 40);
+        }
+        last
+    }
+
+    #[test]
+    fn unlock_word_accepts_only_letters_and_digits_within_the_limit() {
+        assert!(UnlockWord::new(&[VK_Y, VK_E, VK_S, VK_1]).is_some());
+        assert!(UnlockWord::new(&[]).is_none());
+        assert!(UnlockWord::new(&[VK_Y, VK_SPACE]).is_none());
+        assert!(UnlockWord::new(&[VK_Y, VK_NUMPAD1]).is_none());
+        assert!(UnlockWord::new(&[VK_Y; UNLOCK_WORD_MAX_KEYS]).is_some());
+        assert!(UnlockWord::new(&[VK_Y; UNLOCK_WORD_MAX_KEYS + 1]).is_none());
+    }
+
+    #[test]
+    fn typing_the_word_unlocks_on_release_of_its_last_key() {
+        let mut keys = word_tracker(&[VK_Y, VK_E, VK_S], true, &[]);
+        assert!(blocked(keys.on_key(VK_Y, true, 10)));
+        assert!(blocked(keys.on_key(VK_Y, false, 50)));
+        assert!(blocked(keys.on_key(VK_E, true, 110)));
+        assert!(blocked(keys.on_key(VK_E, false, 150)));
+        assert!(blocked(keys.on_key(VK_S, true, 210)));
+        assert_eq!(keys.on_key(VK_S, false, 250), KeyVerdict { block: true, unlock: true });
+    }
+
+    #[test]
+    fn the_word_is_found_at_the_end_of_other_typing() {
+        let mut keys = word_tracker(&[VK_Y, VK_E, VK_S], true, &[]);
+        assert!(!type_keys(&mut keys, &[VK_A, VK_Y, VK_Y], 0).unlock);
+        assert!(type_keys(&mut keys, &[VK_E, VK_S], 1000).unlock);
+    }
+
+    #[test]
+    fn a_wrong_key_or_a_separator_breaks_the_word() {
+        let mut keys = word_tracker(&[VK_Y, VK_E, VK_S], true, &[]);
+        assert!(!type_keys(&mut keys, &[VK_Y, VK_E, VK_A, VK_S], 0).unlock);
+        assert!(!type_keys(&mut keys, &[VK_Y, VK_E, VK_SPACE, VK_S], 1000).unlock);
+        assert!(type_keys(&mut keys, &[VK_Y, VK_E, VK_S], 2000).unlock);
+    }
+
+    #[test]
+    fn a_repeated_letter_word_needs_separate_presses() {
+        let mut keys = word_tracker(&[VK_Y; 4], true, &[]);
+        // Holding the key auto-repeats; that is one press, not four.
+        for at in [10, 300, 330, 360, 390, 420] {
+            assert!(blocked(keys.on_key(VK_Y, true, at)));
+        }
+        assert!(!keys.on_key(VK_Y, false, 450).unlock);
+        // Three more deliberate presses complete it.
+        assert!(type_keys(&mut keys, &[VK_Y, VK_Y, VK_Y], 600).unlock);
+    }
+
+    #[test]
+    fn a_long_pause_starts_the_word_over() {
+        let mut keys = word_tracker(&[VK_Y, VK_E, VK_S], true, &[]);
+        type_keys(&mut keys, &[VK_Y, VK_E], 0);
+        let later = 200 + WORD_IDLE_RESET_MS + 1;
+        assert!(!type_keys(&mut keys, &[VK_S], later).unlock);
+        assert!(type_keys(&mut keys, &[VK_Y, VK_E, VK_S], later + 500).unlock);
+    }
+
+    #[test]
+    fn keypad_digits_count_and_shift_does_not_matter() {
+        let mut keys = word_tracker(&[VK_Y, VK_1], true, &[]);
+        keys.on_key(VK_LSHIFT, true, 0);
+        assert!(type_keys(&mut keys, &[VK_Y, VK_NUMPAD1], 10).unlock);
+    }
+
+    #[test]
+    fn a_key_held_when_the_lock_began_does_not_start_the_word() {
+        let mut keys = word_tracker(&[VK_Y, VK_Y], true, &[VK_Y]);
+        // Repeat of the held key, then its release.
+        assert!(blocked(keys.on_key(VK_Y, true, 10)));
+        assert_eq!(keys.on_key(VK_Y, false, 20), KeyVerdict { block: false, unlock: false });
+        assert!(type_keys(&mut keys, &[VK_Y, VK_Y], 100).unlock);
+    }
+
+    #[test]
+    fn mouse_only_lock_passes_the_word_except_its_last_key() {
+        let mut keys = word_tracker(&[VK_Y, VK_E, VK_S], false, &[]);
+        assert!(!blocked(keys.on_key(VK_Y, true, 10)));
+        assert!(!blocked(keys.on_key(VK_Y, false, 50)));
+        assert!(!blocked(keys.on_key(VK_E, true, 110)));
+        assert!(!blocked(keys.on_key(VK_E, false, 150)));
+        assert!(blocked(keys.on_key(VK_S, true, 210)));
+        assert_eq!(keys.on_key(VK_S, false, 250), KeyVerdict { block: true, unlock: true });
+    }
+
+    #[test]
+    fn the_shortcut_still_unlocks_when_a_word_is_set() {
+        let mut keys = word_tracker(&[VK_Y, VK_E, VK_S], true, &[]);
+        keys.on_key(VK_LCONTROL, true, 10);
+        keys.on_key(VK_LMENU, true, 20);
+        keys.on_key(VK_L, true, 30);
+        assert!(keys.on_key(VK_L, false, 40).unlock);
     }
 
     fn blocked(verdict: KeyVerdict) -> bool {
@@ -844,6 +1277,39 @@ mod tests {
         assert!(!mouse.on_event(MouseEvent::Wheel));
         assert!(!mouse.on_event(MouseEvent::Button { button: 1, down: true }));
         assert!(!mouse.on_event(MouseEvent::Button { button: 1, down: false }));
+    }
+
+    #[test]
+    fn blocked_input_is_counted_without_repeats_or_the_unlock_keys() {
+        let mut keys = tracker(true, &[]);
+        keys.on_key(VK_A, true, 10);
+        keys.on_key(VK_A, true, 40);
+        keys.on_key(VK_A, false, 60);
+        keys.on_key(VK_LWIN, true, 80);
+        keys.on_key(VK_LWIN, false, 90);
+        assert_eq!(keys.blocked_presses(), 2, "auto-repeat is one press");
+        // The shortcut's modifiers count as swallowed presses; the key that unlocks does not.
+        for vk in [VK_LCONTROL, VK_LMENU, VK_L] {
+            keys.on_key(vk, true, 100);
+        }
+        assert_eq!(keys.blocked_presses(), 4);
+
+        let mut keys = tracker(false, &[]);
+        keys.on_key(VK_A, true, 10);
+        assert_eq!(keys.blocked_presses(), 0, "a mouse-only lock swallows no typing");
+
+        let mut mouse = MouseTracker::new(true, false);
+        mouse.on_event(MouseEvent::Move);
+        mouse.on_event(MouseEvent::Wheel);
+        mouse.on_event(MouseEvent::Wheel);
+        mouse.on_event(MouseEvent::Button { button: 2, down: true });
+        mouse.on_event(MouseEvent::Button { button: 2, down: false });
+        assert_eq!((mouse.blocked_clicks(), mouse.blocked_scrolls()), (1, 2));
+
+        let mut mouse = MouseTracker::new(false, true);
+        mouse.on_event(MouseEvent::Wheel);
+        mouse.on_event(MouseEvent::Button { button: 0, down: true });
+        assert_eq!((mouse.blocked_clicks(), mouse.blocked_scrolls()), (0, 0));
     }
 
     #[test]
