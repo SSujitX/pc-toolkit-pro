@@ -47,7 +47,7 @@ function updatePlacement() {
   const spaceBelow = clip.bottom - trigger.bottom;
   const spaceAbove = trigger.top - clip.top;
   const optionCount = Math.max(props.options.length, 1);
-  const needed = Math.min(240, optionCount * 36 + 12) + 6;
+  const needed = Math.min(240, optionCount * 32 + 8) + 6;
   placement.value = spaceBelow < needed && spaceAbove > spaceBelow ? 'top' : 'bottom';
 }
 
@@ -144,17 +144,17 @@ onUnmounted(() => {
 .pt-soft-select-trigger {
   display: flex;
   width: 100%;
-  height: 40px;
+  height: 34px;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  border: 1px solid color-mix(in oklab, var(--border) 80%, transparent);
-  border-radius: 12px;
-  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  padding: 0 10px;
   background: var(--card);
   color: var(--foreground);
   font-size: 0.8125rem;
-  font-weight: 600;
+  font-weight: 500;
   cursor: pointer;
   transition: border-color 0.12s ease, background-color 0.12s ease;
 }
@@ -185,13 +185,11 @@ onUnmounted(() => {
   top: calc(100% + 6px);
   max-height: 240px;
   overflow: auto;
-  padding: 6px;
-  border: 1px solid color-mix(in oklab, var(--border) 75%, transparent);
-  border-radius: 12px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
   background: var(--card);
-  box-shadow:
-    0 12px 28px -16px color-mix(in oklab, var(--foreground) 35%, transparent),
-    0 1px 0 color-mix(in oklab, var(--foreground) 4%, transparent);
+  box-shadow: var(--shadow-float);
 }
 .pt-soft-select[data-placement='top'] .pt-soft-select-panel {
   top: auto;
@@ -200,25 +198,25 @@ onUnmounted(() => {
 .pt-soft-select-option {
   display: flex;
   width: 100%;
-  min-height: 36px;
+  min-height: 32px;
   align-items: center;
   border: 0;
-  border-radius: 10px;
-  padding: 0 10px;
+  border-radius: var(--radius-control);
+  padding: 0 8px;
   background: transparent;
   color: var(--foreground);
   font-size: 0.8125rem;
-  font-weight: 550;
+  font-weight: 400;
   text-align: left;
   cursor: pointer;
 }
 .pt-soft-select-option:hover {
-  background: color-mix(in oklab, var(--muted) 75%, transparent);
+  background: var(--muted);
 }
 .pt-soft-select-option[data-active='true'] {
-  background: color-mix(in oklab, var(--primary) 14%, transparent);
+  background: color-mix(in oklab, var(--primary) 11%, transparent);
   color: var(--primary);
-  font-weight: 650;
+  font-weight: 600;
 }
 .pt-soft-select-option[data-active='true']:hover {
   background: color-mix(in oklab, var(--primary) 18%, transparent);
