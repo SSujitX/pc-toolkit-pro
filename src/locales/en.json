@@ -14,8 +14,11 @@
     "settings": "Settings",
     "groups": {
       "cleanup": "Cleanup",
-      "system": "System"
+      "system": "System",
+      "tools": "Tools"
     },
+    "inputLock": "Input Lock",
+    "mouseJiggler": "Mouse Jiggler",
     "uninstaller": "Uninstaller",
     "care": "PC Care"
   },
@@ -819,6 +822,143 @@
     "confirmSignOut": "Sign out the current user?",
     "confirmSchedule": "Schedule shutdown in {value} {unit}?",
     "activeLabel": "Shutdown in"
+  },
+  "inputLock": {
+    "title": "Input Lock",
+    "subtitle": "Block the keyboard and mouse while your programs keep running.",
+    "unavailable": "Input Lock could not start on this PC.",
+    "lockNow": "Lock now",
+    "unlock": "Unlock",
+    "change": "Change",
+    "recording": "Press the new shortcut…",
+    "status": {
+      "unlockedTitle": "Keyboard and mouse are unlocked",
+      "unlockedBody": "Lock them before you step away. Everything on screen keeps running.",
+      "lockedTitle": "Keyboard and mouse are locked",
+      "lockedBody": "Press your shortcut to unlock."
+    },
+    "groups": {
+      "block": "What to lock",
+      "shortcut": "Shortcut",
+      "notes": "Good to know"
+    },
+    "blockKeyboard": "Keyboard",
+    "blockKeyboardBody": "Every key, including the Windows key, Alt+Tab and Alt+F4.",
+    "blockMouseButtons": "Mouse buttons and wheel",
+    "blockMouseButtonsBody": "Left, right, middle and side buttons, and scrolling.",
+    "blockMouseMove": "Mouse movement",
+    "blockMouseMoveBody": "The pointer stays where it is.",
+    "shortcut": "Lock and unlock shortcut",
+    "shortcutBody": "The same keys lock and unlock. Only someone who knows them can unlock.",
+    "hotkey": "Lock from anywhere with the shortcut",
+    "hotkeyBody": "When off, you lock from this page. Unlocking with the shortcut always works.",
+    "hotkeyUnavailable": "Another program already uses this shortcut, so it cannot lock from anywhere. Choose a different one.",
+    "lockedSettingsHint": "Unlock to change these settings.",
+    "check": {
+      "unsupportedKey": "End the shortcut with a letter, a digit or F1–F12.",
+      "needsModifiers": "Hold more keys: a letter or digit needs two of Ctrl, Alt and Shift; a function key needs Ctrl or Alt.",
+      "reserved": "Windows or most programs already use that combination. Choose a different one."
+    },
+    "keys": {
+      "ctrl": "Ctrl",
+      "alt": "Alt",
+      "shift": "Shift"
+    },
+    "confirmTitle": "Lock the keyboard and mouse?",
+    "confirmBody": "To unlock, press {shortcut}. Nothing else will respond until you do.",
+    "notes": {
+      "running": "Programs, downloads and videos keep running while locked; only input is blocked. Mouse Jiggler keeps moving the pointer.",
+      "secureDesktop": "Ctrl+Alt+Del cannot be blocked. From that screen someone can still sign out or restart the PC, which closes your programs.",
+      "admin": "Windows that run as administrator still accept input, because PC Toolkit Pro is not running as administrator. Turn on Always run as administrator in Settings to cover them.",
+      "forgot": "Forgot the shortcut? Press Ctrl+Alt+Del and sign out or restart. PC Toolkit Pro always starts unlocked.",
+      "notSecurity": "This keeps hands off a running screen. To protect your account, lock Windows with Win+L instead."
+    }
+  },
+  "mouseJiggler": {
+    "title": "Mouse Jiggler",
+    "subtitle": "Moves the pointer the way a person would, so your PC and apps stay active.",
+    "start": "Start",
+    "stop": "Stop",
+    "status": {
+      "runningTitle": "Mouse Jiggler is running",
+      "stoppedTitle": "Mouse Jiggler is off",
+      "stoppedBody": "Start it and step away. It stops moving the moment you touch the mouse.",
+      "stoppedTimeLimit": "Stopped by itself: the time limit was reached.",
+      "stoppedUnavailable": "Stopped: the pointer position could not be read.",
+      "moving": "Moving the pointer now.",
+      "nextMove": "Next move in {time}.",
+      "waitingForIdle": "You are using the PC. It moves after you have been away for {time}.",
+      "moves": "{count} move | {count} moves",
+      "runningFor": "running for {time}",
+      "stopsAt": "stops at {time}"
+    },
+    "issue": {
+      "blocked": "Windows ignored the last move because a window running as administrator is in front. Run PC Toolkit Pro as administrator to move the pointer there too."
+    },
+    "groups": {
+      "movement": "Movement",
+      "timing": "Timing",
+      "extras": "Scrolling and power",
+      "notes": "Good to know"
+    },
+    "styleLabel": "Style",
+    "style": {
+      "natural": "Natural",
+      "naturalBody": "Curved glides with human speed, small overshoots and pauses.",
+      "subtle": "Subtle",
+      "subtleBody": "A one or two pixel nudge and back. Nothing visibly moves."
+    },
+    "distance": "Distance",
+    "distanceBody": "How far each move travels. A different distance is picked every time.",
+    "distanceMin": "Shortest distance in pixels",
+    "distanceMax": "Longest distance in pixels",
+    "speedLabel": "Speed",
+    "speedBody": "How quickly the pointer glides to its target.",
+    "speed": {
+      "slow": "Slow",
+      "normal": "Normal",
+      "fast": "Fast"
+    },
+    "returnToStart": "Return to where it started",
+    "returnToStartBody": "After a short pause, glide back to the original position.",
+    "interval": "Move every",
+    "intervalBody": "The pause between moves. A different pause is picked every time.",
+    "intervalMin": "Shortest pause in seconds",
+    "intervalMax": "Longest pause in seconds",
+    "onlyWhenIdle": "Only when I am away",
+    "onlyWhenIdleBody": "Wait until mouse and keyboard have been untouched this long.",
+    "idleSecs": "Seconds without input before moving",
+    "stopAfterLabel": "Stop after",
+    "stopAfterBody": "Turn off by itself after this long.",
+    "stopAfter": {
+      "never": "Never",
+      "minutes": "{count} minute | {count} minutes",
+      "hours": "{count} hour | {count} hours"
+    },
+    "scroll": "Scroll sometimes",
+    "scrollBody": "About every second move also scrolls and scrolls back, so the page ends where it was.",
+    "scrollUpTo": "up to",
+    "scrollNotches": "Most wheel notches per scroll",
+    "keepAwake": "Keep the PC awake",
+    "keepAwakeBody": "Also ask Windows not to turn off the screen or sleep while running.",
+    "rangeTo": "to",
+    "unit": {
+      "pixels": "px",
+      "seconds": "sec",
+      "notches": "notches"
+    },
+    "span": {
+      "hoursMinutes": "{hours} h {minutes} min",
+      "minutesSeconds": "{minutes} min {seconds} sec",
+      "seconds": "{seconds} sec"
+    },
+    "notes": {
+      "interrupt": "Touch the mouse during a move and the move is dropped at once; your hand always wins.",
+      "inputLock": "Works together with Input Lock: the pointer keeps moving while your own mouse and keyboard are locked.",
+      "admin": "While a window that runs as administrator is in front, Windows ignores the moves, because PC Toolkit Pro is not running as administrator. The status above says so when it happens.",
+      "detectable": "The moves go through Windows like real mouse input and reset idle timers, but Windows marks them as generated. Software that checks for that can tell.",
+      "startsStopped": "Mouse Jiggler is always off when PC Toolkit Pro starts. Scrolling goes to whatever window is under the pointer."
+    }
   },
   "information": {
     "title": "Information",
