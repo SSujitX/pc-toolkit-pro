@@ -1,6 +1,7 @@
 import { getVersion } from '@tauri-apps/api/app';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { relaunch } from '@tauri-apps/plugin-process';
 import type { DownloadEvent, Update } from '@tauri-apps/plugin-updater';
 
 import {
@@ -99,7 +100,6 @@ export class AppUpdateService {
   }
 
   static async restartApplication(): Promise<void> {
-    const { relaunch } = await import('@tauri-apps/plugin-process');
     await relaunch();
   }
 
