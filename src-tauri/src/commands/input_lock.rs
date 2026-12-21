@@ -6,12 +6,13 @@
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Mutex, OnceLock};
 
+use pctoolkit_core::history::history_now_ms;
 use pctoolkit_core::input_lock::{
-    check_shortcut, load_input_lock_settings, platform_config, save_input_lock_settings,
-    InputLockSettings, ShortcutCheck, ShortcutSetting,
+    check_shortcut, check_unlock_word, load_input_lock_settings, platform_config, record_lock_session,
+    save_input_lock_settings, InputLockSettings, ShortcutCheck, ShortcutSetting, UnlockWordCheck,
 };
 use pctoolkit_core::CoreError;
-use pctoolkit_platform::input_lock::{HotkeyStatus, InputLock};
+use pctoolkit_platform::input_lock::{HotkeyStatus, InputLock, LockChange};
 use serde::Serialize;
 use tauri::AppHandle;
 
@@ -55,9 +56,9 @@ struct Runtime {
 }
 
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
-/// Lock changes travel from the hook thread to the emitter thread, so emitting an event never
-/// delays input handling.
-static CHANGES: OnceLock<Mutex<Sender<bool>>> = OnceLock::new();
+/// Lock changes travel from the hook thread to the emitter thread, so emitting an event or
+/// writing the history record never delays input handling.
+static CHANGES: OnceLock<Mutex<Sender<LockChange>>> = OnceLock::new();
 
 fn hotkey_state(status: HotkeyStatus) -> LockHotkeyState {
     match status {
@@ -80,9 +81,9 @@ fn apply(runtime: &Runtime, settings: &InputLockSettings) -> Result<(), CoreErro
 fn runtime() -> &'static Runtime {
     RUNTIME.get_or_init(|| {
         let settings = load_input_lock_settings();
-        let lock = InputLock::start(|locked| {
+        let lock = InputLock::start(|change| {
             if let Some(changes) = CHANGES.get() {
-                let _ = changes.lock().unwrap_or_else(|e| e.into_inner()).send(locked);
+                let _ = changes.lock().unwrap_or_else(|e| e.into_inner()).send(change);
             }
         });
         if let Err(error) = &lock {
@@ -116,16 +117,26 @@ fn unavailable() -> CoreError {
 
 /// Start the hook thread (idle until locked) and register the lock shortcut when enabled.
 pub fn start_input_lock(app: AppHandle) {
-    let (changes_tx, changes_rx) = mpsc::channel::<bool>();
+    let (changes_tx, changes_rx) = mpsc::channel::<LockChange>();
     if CHANGES.set(Mutex::new(changes_tx)).is_err() {
         return;
     }
     let spawned = std::thread::Builder::new().name("input-lock-events".into()).spawn(move || {
         // Reads a small settings file and registers a hotkey; kept off the setup path.
-        runtime();
-        for locked in changes_rx {
+        let runtime = runtime();
+        let mut locked_at_ms = history_now_ms();
+        for change in changes_rx {
+            let locked = change == LockChange::Locked;
             log::info!("input_lock_changed locked={locked}");
             events::emit(&app, INPUT_LOCK_CHANGED, InputLockChanged { locked });
+            match change {
+                LockChange::Locked => locked_at_ms = history_now_ms(),
+                LockChange::Unlocked(stats) => {
+                    // Settings cannot change while locked, so these are the ones the lock used.
+                    let settings = runtime.settings.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    record_lock_session(&settings, locked_at_ms, stats);
+                }
+            }
         }
     });
     if let Err(error) = spawned {
@@ -141,6 +152,11 @@ pub async fn get_input_lock_state() -> CommandResult<InputLockState> {
 #[tauri::command]
 pub async fn check_input_lock_shortcut(shortcut: ShortcutSetting) -> ShortcutCheck {
     check_shortcut(&shortcut)
+}
+
+#[tauri::command]
+pub async fn check_input_lock_unlock_word(word: String) -> UnlockWordCheck {
+    check_unlock_word(&word)
 }
 
 #[tauri::command]
