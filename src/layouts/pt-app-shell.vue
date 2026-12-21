@@ -108,6 +108,14 @@ watch(
   },
   { immediate: true }
 );
+
+// Drag regions stop delivering mouse events to the page; switch them off while peeking
+// (see `[data-sidebar-peeking]` in main.css) so the hover peek stays open.
+watch(
+  () => app.sidebarPeeking && !app.sidebarPinned,
+  (peeking) => document.documentElement.toggleAttribute('data-sidebar-peeking', peeking),
+  { immediate: true }
+);
 </script>
 
 <template>
