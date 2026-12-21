@@ -1,7 +1,0 @@
-html[data-skin='pctoolkit'] {
-  /* Cream surfaces + logo blue primary */
-  --brand-primary: oklch(0.52 0.12 250);
-  --brand-primary-foreground: oklch(0.99 0 0);
-  --primary: var(--brand-primary);
-  --primary-foreground: var(--brand-primary-foreground);
-}
