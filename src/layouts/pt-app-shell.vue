@@ -20,6 +20,8 @@ const MemoryCleanerPage = defineAsyncComponent(() => import('@/pages/memory-clea
 const CarePage = defineAsyncComponent(() => import('@/pages/care/index.vue'));
 const UninstallerPage = defineAsyncComponent(() => import('@/pages/uninstaller/index.vue'));
 const PowerPage = defineAsyncComponent(() => import('@/pages/power/index.vue'));
+const InputLockPage = defineAsyncComponent(() => import('@/pages/input-lock/index.vue'));
+const MouseJigglerPage = defineAsyncComponent(() => import('@/pages/mouse-jiggler/index.vue'));
 const InformationPage = defineAsyncComponent(() => import('@/pages/information/index.vue'));
 const HistoryPage = defineAsyncComponent(() => import('@/pages/history/index.vue'));
 const SettingsPage = defineAsyncComponent(() => import('@/pages/settings/index.vue'));
@@ -41,6 +43,8 @@ const pageMap: Partial<Record<PageId, unknown>> = {
   [PAGE_IDS.care]: CarePage,
   [PAGE_IDS.uninstaller]: UninstallerPage,
   [PAGE_IDS.power]: PowerPage,
+  [PAGE_IDS.inputLock]: InputLockPage,
+  [PAGE_IDS.mouseJiggler]: MouseJigglerPage,
   [PAGE_IDS.information]: InformationPage,
   [PAGE_IDS.history]: HistoryPage,
   [PAGE_IDS.settings]: SettingsPage,
@@ -80,6 +84,8 @@ onMounted(() => {
     void import('@/pages/care/index.vue');
     void import('@/pages/uninstaller/index.vue');
     void import('@/pages/power/index.vue');
+    void import('@/pages/input-lock/index.vue');
+    void import('@/pages/mouse-jiggler/index.vue');
     void import('@/pages/information/index.vue');
     void import('@/pages/history/index.vue');
     void import('@/pages/settings/index.vue');
