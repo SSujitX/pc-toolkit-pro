@@ -1,3 +1,4 @@
+import { watch } from 'vue';
 import { TrayIcon } from '@tauri-apps/api/tray';
 import { Menu, MenuItem, PredefinedMenuItem, Submenu } from '@tauri-apps/api/menu';
 import { defaultWindowIcon } from '@tauri-apps/api/app';
@@ -6,6 +7,7 @@ import { exit } from '@tauri-apps/plugin-process';
 import { ApplicationWindowService } from './application-window-service';
 import { PowerService } from './api-services';
 import { useAppStore } from '@/stores/app-store';
+import { useAppUpdateStore } from '@/stores/app-update-store';
 import { useMemoryCleanerStore } from '@/stores/memory-cleaner-store';
 import { useMonitorStore } from '@/stores/monitor-store';
 import { PAGE_IDS } from '@/lib/models/application-shell';
@@ -21,6 +23,12 @@ let tooltipTimer: number | null = null;
 let memoryStatusItem: MenuItem | null = null;
 let cleanMemoryItem: MenuItem | null = null;
 let cleaningFromTray = false;
+let trayMenu: Menu | null = null;
+/** Top-of-menu "Update available" entry + its separator while a newer version is known. */
+let updateItems: [MenuItem, PredefinedMenuItem] | null = null;
+let updateItemVersion: string | null = null;
+let stopUpdateWatch: (() => void) | null = null;
+let updateSync: Promise<void> = Promise.resolve();
 /** Last text pushed to the tray, so unchanged values skip the IPC round trip. */
 let lastTooltip = '';
 let lastMemoryStatus = '';
@@ -93,6 +101,33 @@ async function refreshTray(fetch: boolean) {
 async function openPage(pageId: (typeof PAGE_IDS)[keyof typeof PAGE_IDS]) {
   useAppStore().navigate(pageId);
   await ApplicationWindowService.showAfterMount();
+}
+
+async function syncUpdateItem(version: string | null) {
+  if (!trayMenu || version === updateItemVersion) return;
+  try {
+    if (updateItems) {
+      await trayMenu.remove(updateItems[0]);
+      await trayMenu.remove(updateItems[1]);
+      updateItems = null;
+    }
+    if (version) {
+      const item = await MenuItem.new({
+        id: 'app-update',
+        text: t('tray.updateAvailable', { version }),
+        action: async () => {
+          useAppUpdateStore().openDialog();
+          await ApplicationWindowService.showAfterMount();
+        },
+      });
+      const separator = await PredefinedMenuItem.new({ item: 'Separator' });
+      await trayMenu.insert([item, separator], 0);
+      updateItems = [item, separator];
+    }
+    updateItemVersion = version;
+  } catch {
+    // The titlebar chip and Settings still announce the update.
+  }
 }
 
 async function resolveTrayIcon(): Promise<Image | Uint8Array> {
@@ -302,6 +337,16 @@ export async function setupTray(): Promise<void> {
       }
     }
 
+    trayMenu = menu;
+    stopUpdateWatch = watch(
+      () => useAppUpdateStore().pendingVersion,
+      // Serialized: menu edits are async IPC and must not interleave.
+      (version) => {
+        updateSync = updateSync.then(() => syncUpdateItem(version));
+      },
+      { immediate: true }
+    );
+
     // Slow tick; fetches its own samples only while the window's polls are paused (hidden).
     tooltipTimer = window.setInterval(() => {
       void refreshTray(useMonitorStore().paused);
@@ -318,6 +363,11 @@ export function disposeTray() {
   tooltipTimer = null;
   memoryStatusItem = null;
   cleanMemoryItem = null;
+  stopUpdateWatch?.();
+  stopUpdateWatch = null;
+  trayMenu = null;
+  updateItems = null;
+  updateItemVersion = null;
   lastTooltip = '';
   lastMemoryStatus = '';
   void tray?.close();
