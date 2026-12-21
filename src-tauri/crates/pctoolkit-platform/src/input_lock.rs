@@ -1,0 +1,859 @@
+//! Temporary keyboard / mouse lock built on low-level Windows input hooks.
+//!
+//! One dedicated thread owns everything: the optional global lock hotkey (`RegisterHotKey`),
+//! and, only while locked, a `WH_KEYBOARD_LL` hook plus a `WH_MOUSE_LL` hook. Low-level hooks are
+//! called on the installing thread through its message loop, so that thread does nothing else;
+//! Windows silently drops a hook whose callback answers too slowly.
+//!
+//! Limits that callers must report honestly:
+//! - the secure desktop (Ctrl+Alt+Del, UAC prompts, the sign-in screen) never reaches a hook;
+//! - a non-elevated process receives no input aimed at an elevated window (UIPI);
+//! - hooks end with the process, so this is a convenience lock, not a security boundary;
+//! - pointer events tagged with `pointer_input::OWN_INPUT_TAG` (the app's own Mouse Jiggler) are
+//!   let through, and any program can set that tag.
+//!
+//! The decision logic ([`KeyTracker`], [`MouseTracker`]) is pure so it can be unit tested.
+
+use crate::{PlatformError, PlatformResult};
+
+/// Virtual-key codes used by the trackers (stable Win32 values).
+const VK_SHIFT: u32 = 0x10;
+const VK_CONTROL: u32 = 0x11;
+const VK_MENU: u32 = 0x12;
+const VK_LWIN: u32 = 0x5B;
+const VK_RWIN: u32 = 0x5C;
+const VK_LSHIFT: u32 = 0xA0;
+const VK_RSHIFT: u32 = 0xA1;
+const VK_LCONTROL: u32 = 0xA2;
+const VK_RCONTROL: u32 = 0xA3;
+const VK_LMENU: u32 = 0xA4;
+const VK_RMENU: u32 = 0xA5;
+
+/// After this long without any keyboard event nothing can still be held (a held key auto-repeats),
+/// so remembered modifier state is dropped. This heals key releases the hook never saw, for
+/// example while the secure desktop was showing.
+const KEY_IDLE_RESET_MS: u32 = 1500;
+
+/// Modifiers plus one main key. Pressing it locks (global hotkey) and unlocks (seen by the hook).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LockShortcut {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    /// Virtual-key code of the non-modifier key.
+    pub vk: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InputLockConfig {
+    pub shortcut: LockShortcut,
+    /// Register the shortcut as a global hotkey that locks. Unlocking never depends on this.
+    pub hotkey_enabled: bool,
+    pub block_keyboard: bool,
+    /// Buttons and wheel.
+    pub block_mouse_buttons: bool,
+    pub block_mouse_move: bool,
+}
+
+impl InputLockConfig {
+    pub fn blocks_anything(&self) -> bool {
+        self.block_keyboard || self.block_mouse_buttons || self.block_mouse_move
+    }
+}
+
+/// State of the global lock hotkey.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HotkeyStatus {
+    /// Not requested.
+    Off,
+    Registered,
+    /// Another program already owns this combination.
+    Unavailable,
+}
+
+/// 256-bit set of virtual-key codes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct KeySet([u64; 4]);
+
+impl KeySet {
+    fn insert(&mut self, vk: u32) {
+        if vk < 256 {
+            self.0[(vk / 64) as usize] |= 1 << (vk % 64);
+        }
+    }
+    fn contains(&self, vk: u32) -> bool {
+        vk < 256 && self.0[(vk / 64) as usize] & (1 << (vk % 64)) != 0
+    }
+    /// Returns whether the key was present.
+    fn remove(&mut self, vk: u32) -> bool {
+        let present = self.contains(vk);
+        if present {
+            self.0[(vk / 64) as usize] &= !(1 << (vk % 64));
+        }
+        present
+    }
+}
+
+/// One bit per physical modifier key, so releasing the left key does not clear the right one.
+fn modifier_bit(vk: u32) -> Option<u8> {
+    Some(match vk {
+        VK_LCONTROL | VK_CONTROL => 1 << 0,
+        VK_RCONTROL => 1 << 1,
+        VK_LMENU | VK_MENU => 1 << 2,
+        VK_RMENU => 1 << 3,
+        VK_LSHIFT | VK_SHIFT => 1 << 4,
+        VK_RSHIFT => 1 << 5,
+        VK_LWIN => 1 << 6,
+        VK_RWIN => 1 << 7,
+        _ => return None,
+    })
+}
+
+const CTRL_BITS: u8 = 0b0000_0011;
+const ALT_BITS: u8 = 0b0000_1100;
+const SHIFT_BITS: u8 = 0b0011_0000;
+const WIN_BITS: u8 = 0b1100_0000;
+
+const MODIFIER_KEYS: [u32; 8] = [
+    VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU, VK_LSHIFT, VK_RSHIFT, VK_LWIN, VK_RWIN,
+];
+
+/// What the keyboard hook should do with one event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyVerdict {
+    /// Swallow the event instead of passing it on.
+    pub block: bool,
+    /// The unlock shortcut was completed; remove the hooks.
+    pub unlock: bool,
+}
+
+/// Keyboard policy while locked: which events to swallow and when the unlock shortcut was typed.
+///
+/// The shortcut counts when its main key goes down with exactly its modifiers held, and unlocking
+/// happens when that key is released, so no auto-repeat of it reaches the foreground program
+/// afterwards. A key the system saw go down before the lock keeps its release (otherwise the
+/// system would consider it stuck); a key whose press was swallowed has its release swallowed too.
+#[derive(Debug, Clone)]
+pub struct KeyTracker {
+    shortcut: LockShortcut,
+    block_keyboard: bool,
+    held_before_lock: KeySet,
+    swallowed: KeySet,
+    modifiers: u8,
+    main_down: bool,
+    armed: bool,
+    last_event_ms: Option<u32>,
+}
+
+impl KeyTracker {
+    /// `is_down` reports the system key state at lock time (nothing has been swallowed yet).
+    pub fn new(shortcut: LockShortcut, block_keyboard: bool, is_down: impl Fn(u32) -> bool) -> Self {
+        let mut held_before_lock = KeySet::default();
+        // 1..=7 are mouse buttons and reserved codes, not keyboard keys.
+        for vk in 8..256 {
+            if is_down(vk) {
+                held_before_lock.insert(vk);
+            }
+        }
+        let mut modifiers = 0;
+        for vk in MODIFIER_KEYS {
+            if held_before_lock.contains(vk) {
+                modifiers |= modifier_bit(vk).unwrap_or(0);
+            }
+        }
+        Self {
+            shortcut,
+            block_keyboard,
+            main_down: held_before_lock.contains(shortcut.vk),
+            held_before_lock,
+            swallowed: KeySet::default(),
+            modifiers,
+            armed: false,
+            last_event_ms: None,
+        }
+    }
+
+    fn shortcut_modifiers_held(&self) -> bool {
+        (self.modifiers & CTRL_BITS != 0) == self.shortcut.ctrl
+            && (self.modifiers & ALT_BITS != 0) == self.shortcut.alt
+            && (self.modifiers & SHIFT_BITS != 0) == self.shortcut.shift
+            && self.modifiers & WIN_BITS == 0
+    }
+
+    /// `time_ms` is the event tick count (wraps; only differences are used).
+    pub fn on_key(&mut self, vk: u32, down: bool, time_ms: u32) -> KeyVerdict {
+        if let Some(last) = self.last_event_ms {
+            if time_ms.wrapping_sub(last) > KEY_IDLE_RESET_MS {
+                self.modifiers = 0;
+                self.main_down = false;
+                self.armed = false;
+            }
+        }
+        self.last_event_ms = Some(time_ms);
+
+        let is_main = vk == self.shortcut.vk;
+        let bit = modifier_bit(vk);
+
+        if down {
+            let mut block = self.block_keyboard;
+            if let Some(bit) = bit {
+                self.modifiers |= bit;
+            } else if is_main {
+                // Only a fresh press counts; the repeat of a key held since the lock began must
+                // not unlock again straight away.
+                if !self.main_down && self.shortcut_modifiers_held() {
+                    self.armed = true;
+                }
+                self.main_down = true;
+                block |= self.armed;
+            }
+            if block && !self.held_before_lock.contains(vk) {
+                self.swallowed.insert(vk);
+            }
+            return KeyVerdict { block, unlock: false };
+        }
+
+        if let Some(bit) = bit {
+            self.modifiers &= !bit;
+        }
+        let mut unlock = false;
+        if is_main {
+            self.main_down = false;
+            unlock = std::mem::take(&mut self.armed);
+        }
+        self.held_before_lock.remove(vk);
+        KeyVerdict { block: self.swallowed.remove(vk), unlock }
+    }
+}
+
+/// One low-level mouse event, reduced to what the policy needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MouseEvent {
+    Move,
+    Wheel,
+    /// `button` is 0 left, 1 right, 2 middle, 3 X1, 4 X2.
+    Button { button: u8, down: bool },
+}
+
+/// Mouse policy while locked. A button release is swallowed only when its press was (a release
+/// alone can still act, for example opening a context menu); a button already held when the lock
+/// began keeps its release.
+#[derive(Debug, Clone, Copy)]
+pub struct MouseTracker {
+    block_buttons: bool,
+    block_move: bool,
+    swallowed_buttons: u8,
+}
+
+impl MouseTracker {
+    pub fn new(block_buttons: bool, block_move: bool) -> Self {
+        Self { block_buttons, block_move, swallowed_buttons: 0 }
+    }
+
+    /// Returns whether to swallow the event.
+    pub fn on_event(&mut self, event: MouseEvent) -> bool {
+        match event {
+            MouseEvent::Move => self.block_move,
+            MouseEvent::Wheel => self.block_buttons,
+            MouseEvent::Button { button, down } => {
+                let bit = 1u8 << (button & 7);
+                if down {
+                    if self.block_buttons {
+                        self.swallowed_buttons |= bit;
+                    }
+                    self.block_buttons
+                } else {
+                    let swallowed = self.swallowed_buttons & bit != 0;
+                    self.swallowed_buttons &= !bit;
+                    swallowed
+                }
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+pub use windows_impl::InputLock;
+
+#[cfg(windows)]
+mod windows_impl {
+    use super::*;
+    use std::cell::RefCell;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL,
+        MOD_NOREPEAT, MOD_SHIFT,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, GetMessageW, PeekMessageW, PostThreadMessageW, SetWindowsHookExW,
+        UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, WH_KEYBOARD_LL,
+        WH_MOUSE_LL, WM_APP, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
+        WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP,
+        WM_SYSKEYDOWN, WM_USER, WM_XBUTTONDOWN, WM_XBUTTONUP,
+    };
+
+    const HOTKEY_ID: i32 = 1;
+    /// A command is waiting in the channel.
+    const WM_COMMAND_READY: u32 = WM_APP + 1;
+    /// Posted by the keyboard hook when the unlock shortcut was completed.
+    const WM_UNLOCK_REQUESTED: u32 = WM_APP + 2;
+    const REPLY_TIMEOUT: Duration = Duration::from_secs(3);
+
+    enum Command {
+        Configure(InputLockConfig, Sender<HotkeyStatus>),
+        Lock(Sender<Result<(), String>>),
+        Unlock(Sender<()>),
+    }
+
+    struct HookState {
+        keys: KeyTracker,
+        mouse: MouseTracker,
+    }
+
+    thread_local! {
+        /// Read by the hook procedures, which run on the hook thread itself.
+        static HOOK_STATE: RefCell<Option<HookState>> = const { RefCell::new(None) };
+    }
+
+    /// Handle to the input-lock thread. The lock ends when the process exits.
+    pub struct InputLock {
+        thread_id: u32,
+        commands: Mutex<Sender<Command>>,
+        locked: Arc<AtomicBool>,
+    }
+
+    impl InputLock {
+        /// Starts the hook thread. `on_change(locked)` runs on that thread after every lock and
+        /// unlock and must return quickly (input is delayed while it runs).
+        pub fn start(on_change: impl Fn(bool) + Send + 'static) -> PlatformResult<Self> {
+            let (command_tx, command_rx) = mpsc::channel();
+            let (ready_tx, ready_rx) = mpsc::channel();
+            let locked = Arc::new(AtomicBool::new(false));
+            let thread_locked = Arc::clone(&locked);
+            std::thread::Builder::new()
+                .name("input-lock".into())
+                .spawn(move || run(command_rx, ready_tx, thread_locked, Box::new(on_change)))
+                .map_err(|e| PlatformError::OperationFailed(format!("input lock thread: {e}")))?;
+            let thread_id = ready_rx
+                .recv_timeout(REPLY_TIMEOUT)
+                .map_err(|_| PlatformError::OperationFailed("input lock thread did not start".into()))?;
+            Ok(Self { thread_id, commands: Mutex::new(command_tx), locked })
+        }
+
+        pub fn is_locked(&self) -> bool {
+            self.locked.load(Ordering::SeqCst)
+        }
+
+        fn send(&self, command: Command) -> PlatformResult<()> {
+            self.commands
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .send(command)
+                .map_err(|_| PlatformError::OperationFailed("input lock thread stopped".into()))?;
+            unsafe { PostThreadMessageW(self.thread_id, WM_COMMAND_READY, WPARAM(0), LPARAM(0)) }
+                .map_err(|e| PlatformError::OperationFailed(format!("input lock wake failed: {e}")))
+        }
+
+        /// Applies the configuration and (re)registers the lock hotkey. Has no effect on an
+        /// active lock, which keeps the configuration it started with.
+        pub fn configure(&self, config: InputLockConfig) -> PlatformResult<HotkeyStatus> {
+            let (reply_tx, reply_rx) = mpsc::channel();
+            self.send(Command::Configure(config, reply_tx))?;
+            reply_rx
+                .recv_timeout(REPLY_TIMEOUT)
+                .map_err(|_| PlatformError::OperationFailed("input lock thread did not answer".into()))
+        }
+
+        /// Installs the hooks. Fails without locking when a hook cannot be installed.
+        pub fn lock(&self) -> PlatformResult<()> {
+            let (reply_tx, reply_rx) = mpsc::channel();
+            self.send(Command::Lock(reply_tx))?;
+            reply_rx
+                .recv_timeout(REPLY_TIMEOUT)
+                .map_err(|_| PlatformError::OperationFailed("input lock thread did not answer".into()))?
+                .map_err(PlatformError::OperationFailed)
+        }
+
+        pub fn unlock(&self) -> PlatformResult<()> {
+            let (reply_tx, reply_rx) = mpsc::channel();
+            self.send(Command::Unlock(reply_tx))?;
+            reply_rx
+                .recv_timeout(REPLY_TIMEOUT)
+                .map_err(|_| PlatformError::OperationFailed("input lock thread did not answer".into()))
+        }
+    }
+
+    struct Worker {
+        config: Option<InputLockConfig>,
+        hotkey_registered: bool,
+        keyboard_hook: Option<HHOOK>,
+        mouse_hook: Option<HHOOK>,
+        locked: Arc<AtomicBool>,
+        on_change: Box<dyn Fn(bool) + Send>,
+    }
+
+    impl Worker {
+        fn configure(&mut self, config: InputLockConfig) -> HotkeyStatus {
+            if self.hotkey_registered {
+                let _ = unsafe { UnregisterHotKey(None, HOTKEY_ID) };
+                self.hotkey_registered = false;
+            }
+            self.config = Some(config);
+            if !config.hotkey_enabled {
+                return HotkeyStatus::Off;
+            }
+            let mut modifiers = MOD_NOREPEAT;
+            if config.shortcut.ctrl {
+                modifiers |= MOD_CONTROL;
+            }
+            if config.shortcut.alt {
+                modifiers |= MOD_ALT;
+            }
+            if config.shortcut.shift {
+                modifiers |= MOD_SHIFT;
+            }
+            let modifiers: HOT_KEY_MODIFIERS = modifiers;
+            self.hotkey_registered =
+                unsafe { RegisterHotKey(None, HOTKEY_ID, modifiers, config.shortcut.vk) }.is_ok();
+            if self.hotkey_registered {
+                HotkeyStatus::Registered
+            } else {
+                HotkeyStatus::Unavailable
+            }
+        }
+
+        fn lock(&mut self) -> Result<(), String> {
+            if self.keyboard_hook.is_some() {
+                return Ok(());
+            }
+            let Some(config) = self.config.filter(InputLockConfig::blocks_anything) else {
+                return Err("input lock is not configured".into());
+            };
+            let keys = KeyTracker::new(config.shortcut, config.block_keyboard, |vk| {
+                // The sign bit is set while the key is down.
+                let state = unsafe { GetAsyncKeyState(vk as i32) };
+                state < 0
+            });
+            let mouse = MouseTracker::new(config.block_mouse_buttons, config.block_mouse_move);
+            HOOK_STATE.with(|state| *state.borrow_mut() = Some(HookState { keys, mouse }));
+
+            let module: Option<HINSTANCE> =
+                unsafe { GetModuleHandleW(None) }.ok().map(|module| HINSTANCE(module.0));
+            // The keyboard hook is always installed: it is the only way back out.
+            let keyboard = match unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), module, 0) } {
+                Ok(hook) => hook,
+                Err(error) => {
+                    HOOK_STATE.with(|state| *state.borrow_mut() = None);
+                    return Err(format!("keyboard hook failed: {error}"));
+                }
+            };
+            if config.block_mouse_buttons || config.block_mouse_move {
+                match unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), module, 0) } {
+                    Ok(hook) => self.mouse_hook = Some(hook),
+                    Err(error) => {
+                        let _ = unsafe { UnhookWindowsHookEx(keyboard) };
+                        HOOK_STATE.with(|state| *state.borrow_mut() = None);
+                        return Err(format!("mouse hook failed: {error}"));
+                    }
+                }
+            }
+            self.keyboard_hook = Some(keyboard);
+            self.locked.store(true, Ordering::SeqCst);
+            (self.on_change)(true);
+            Ok(())
+        }
+
+        fn unlock(&mut self) {
+            let Some(keyboard) = self.keyboard_hook.take() else {
+                return;
+            };
+            let _ = unsafe { UnhookWindowsHookEx(keyboard) };
+            if let Some(mouse) = self.mouse_hook.take() {
+                let _ = unsafe { UnhookWindowsHookEx(mouse) };
+            }
+            HOOK_STATE.with(|state| *state.borrow_mut() = None);
+            self.locked.store(false, Ordering::SeqCst);
+            (self.on_change)(false);
+        }
+    }
+
+    fn run(
+        commands: Receiver<Command>,
+        ready: Sender<u32>,
+        locked: Arc<AtomicBool>,
+        on_change: Box<dyn Fn(bool) + Send>,
+    ) {
+        let mut message = MSG::default();
+        // Create this thread's message queue before its id is handed out, so no posted wake-up
+        // is lost.
+        let _ = unsafe { PeekMessageW(&mut message, None, WM_USER, WM_USER, PM_NOREMOVE) };
+        let _ = ready.send(unsafe { GetCurrentThreadId() });
+
+        let mut worker = Worker {
+            config: None,
+            hotkey_registered: false,
+            keyboard_hook: None,
+            mouse_hook: None,
+            locked,
+            on_change,
+        };
+        'messages: while unsafe { GetMessageW(&mut message, None, 0, 0) }.0 > 0 {
+            match message.message {
+                WM_HOTKEY => {
+                    if worker.keyboard_hook.is_none() {
+                        let _ = worker.lock();
+                    }
+                }
+                WM_UNLOCK_REQUESTED => worker.unlock(),
+                WM_COMMAND_READY => loop {
+                    match commands.try_recv() {
+                        Ok(Command::Configure(config, reply)) => {
+                            let _ = reply.send(worker.configure(config));
+                        }
+                        Ok(Command::Lock(reply)) => {
+                            let _ = reply.send(worker.lock());
+                        }
+                        Ok(Command::Unlock(reply)) => {
+                            worker.unlock();
+                            let _ = reply.send(());
+                        }
+                        Err(TryRecvError::Empty) => break,
+                        // The handle is gone: nothing could unlock through it any more.
+                        Err(TryRecvError::Disconnected) => break 'messages,
+                    }
+                },
+                _ => {}
+            }
+        }
+        worker.unlock();
+        if worker.hotkey_registered {
+            let _ = unsafe { UnregisterHotKey(None, HOTKEY_ID) };
+        }
+    }
+
+    unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        // Negative codes must be passed on untouched.
+        if code >= 0 && lparam.0 != 0 {
+            let info = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+            let down = matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+            let verdict = HOOK_STATE.with(|state| {
+                let mut state = state.try_borrow_mut().ok()?;
+                Some(state.as_mut()?.keys.on_key(info.vkCode, down, info.time))
+            });
+            if let Some(verdict) = verdict {
+                if verdict.unlock {
+                    // Unhooking from inside the callback is not safe; the loop does it next.
+                    let _ = PostThreadMessageW(GetCurrentThreadId(), WM_UNLOCK_REQUESTED, WPARAM(0), LPARAM(0));
+                }
+                if verdict.block {
+                    return LRESULT(1);
+                }
+            }
+        }
+        CallNextHookEx(None, code, wparam, lparam)
+    }
+
+    unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        if code >= 0 && lparam.0 != 0 {
+            let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
+            // The app's own Mouse Jiggler keeps working while the user's mouse is locked.
+            if info.dwExtraInfo == crate::pointer_input::OWN_INPUT_TAG {
+                return CallNextHookEx(None, code, wparam, lparam);
+            }
+            // The high word of `mouseData` names the X button (1 or 2).
+            let x_button = if (info.mouseData >> 16) & 0xFFFF == 2 { 4 } else { 3 };
+            let event = match wparam.0 as u32 {
+                WM_MOUSEMOVE => Some(MouseEvent::Move),
+                WM_MOUSEWHEEL | WM_MOUSEHWHEEL => Some(MouseEvent::Wheel),
+                WM_LBUTTONDOWN => Some(MouseEvent::Button { button: 0, down: true }),
+                WM_LBUTTONUP => Some(MouseEvent::Button { button: 0, down: false }),
+                WM_RBUTTONDOWN => Some(MouseEvent::Button { button: 1, down: true }),
+                WM_RBUTTONUP => Some(MouseEvent::Button { button: 1, down: false }),
+                WM_MBUTTONDOWN => Some(MouseEvent::Button { button: 2, down: true }),
+                WM_MBUTTONUP => Some(MouseEvent::Button { button: 2, down: false }),
+                WM_XBUTTONDOWN => Some(MouseEvent::Button { button: x_button, down: true }),
+                WM_XBUTTONUP => Some(MouseEvent::Button { button: x_button, down: false }),
+                _ => None,
+            };
+            let block = event.and_then(|event| {
+                HOOK_STATE.with(|state| {
+                    let mut state = state.try_borrow_mut().ok()?;
+                    Some(state.as_mut()?.mouse.on_event(event))
+                })
+            });
+            if block == Some(true) {
+                return LRESULT(1);
+            }
+        }
+        CallNextHookEx(None, code, wparam, lparam)
+    }
+}
+
+/// Exercises the real hook thread. Ignored by default because it blocks mouse buttons for a moment
+/// and injects a shortcut into the interactive session; run it by hand after changing the hooks.
+#[cfg(all(test, windows))]
+mod live_tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
+        VIRTUAL_KEY,
+    };
+
+    const VK_F11: u32 = 0x7A;
+    const WAIT: Duration = Duration::from_secs(3);
+
+    fn key(vk: u32, down: bool) -> INPUT {
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(vk as u16),
+                    dwFlags: if down { KEYBD_EVENT_FLAGS(0) } else { KEYEVENTF_KEYUP },
+                    ..Default::default()
+                },
+            },
+        }
+    }
+
+    /// Ctrl+Alt+Shift+F11, pressed and released.
+    fn type_shortcut() {
+        let sequence = [
+            key(VK_LCONTROL, true),
+            key(VK_LMENU, true),
+            key(VK_LSHIFT, true),
+            key(VK_F11, true),
+            key(VK_F11, false),
+            key(VK_LSHIFT, false),
+            key(VK_LMENU, false),
+            key(VK_LCONTROL, false),
+        ];
+        let sent = unsafe { SendInput(&sequence, std::mem::size_of::<INPUT>() as i32) };
+        assert_eq!(sent as usize, sequence.len());
+    }
+
+    #[test]
+    #[ignore = "installs real input hooks and injects a shortcut for a moment"]
+    fn locks_and_unlocks_through_the_handle_the_shortcut_and_the_hotkey() {
+        let (changes_tx, changes) = mpsc::channel();
+        let lock = InputLock::start(move |locked| {
+            let _ = changes_tx.send(locked);
+        })
+        .expect("hook thread starts");
+        // Typing stays untouched; only buttons and wheel are held back while locked.
+        let config = InputLockConfig {
+            shortcut: LockShortcut { ctrl: true, alt: true, shift: true, vk: VK_F11 },
+            hotkey_enabled: true,
+            block_keyboard: false,
+            block_mouse_buttons: true,
+            block_mouse_move: false,
+        };
+        let hotkey = lock.configure(config).expect("configure answers");
+        assert_ne!(hotkey, HotkeyStatus::Off);
+
+        lock.lock().expect("hooks install");
+        assert_eq!(changes.recv_timeout(WAIT), Ok(true));
+        assert!(lock.is_locked());
+        lock.unlock().expect("unlock answers");
+        assert_eq!(changes.recv_timeout(WAIT), Ok(false));
+        assert!(!lock.is_locked());
+
+        lock.lock().expect("hooks install again");
+        assert_eq!(changes.recv_timeout(WAIT), Ok(true));
+        type_shortcut();
+        assert_eq!(changes.recv_timeout(WAIT), Ok(false), "the shortcut unlocks");
+        assert!(!lock.is_locked());
+
+        if hotkey == HotkeyStatus::Registered {
+            type_shortcut();
+            assert_eq!(changes.recv_timeout(WAIT), Ok(true), "the hotkey locks");
+            type_shortcut();
+            assert_eq!(changes.recv_timeout(WAIT), Ok(false), "the shortcut unlocks again");
+        }
+    }
+}
+
+/// Non-Windows builds have no input lock; every call reports `Unsupported`.
+#[cfg(not(windows))]
+pub struct InputLock;
+
+#[cfg(not(windows))]
+impl InputLock {
+    pub fn start(_on_change: impl Fn(bool) + Send + 'static) -> PlatformResult<Self> {
+        Err(PlatformError::Unsupported)
+    }
+    pub fn is_locked(&self) -> bool {
+        false
+    }
+    pub fn configure(&self, _config: InputLockConfig) -> PlatformResult<HotkeyStatus> {
+        Err(PlatformError::Unsupported)
+    }
+    pub fn lock(&self) -> PlatformResult<()> {
+        Err(PlatformError::Unsupported)
+    }
+    pub fn unlock(&self) -> PlatformResult<()> {
+        Err(PlatformError::Unsupported)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VK_L: u32 = 0x4C;
+    const VK_A: u32 = 0x41;
+
+    fn shortcut() -> LockShortcut {
+        LockShortcut { ctrl: true, alt: true, shift: false, vk: VK_L }
+    }
+
+    fn tracker(block_keyboard: bool, held: &[u32]) -> KeyTracker {
+        let held = held.to_vec();
+        KeyTracker::new(shortcut(), block_keyboard, move |vk| held.contains(&vk))
+    }
+
+    fn blocked(verdict: KeyVerdict) -> bool {
+        assert!(!verdict.unlock);
+        verdict.block
+    }
+
+    #[test]
+    fn ordinary_keys_are_swallowed_press_and_release() {
+        let mut keys = tracker(true, &[]);
+        assert!(blocked(keys.on_key(VK_A, true, 10)));
+        assert!(blocked(keys.on_key(VK_A, false, 20)));
+        assert!(blocked(keys.on_key(VK_LWIN, true, 30)));
+        assert!(blocked(keys.on_key(VK_LWIN, false, 40)));
+    }
+
+    #[test]
+    fn shortcut_unlocks_on_release_of_the_main_key() {
+        let mut keys = tracker(true, &[]);
+        assert!(blocked(keys.on_key(VK_LCONTROL, true, 10)));
+        assert!(blocked(keys.on_key(VK_LMENU, true, 20)));
+        assert!(blocked(keys.on_key(VK_L, true, 30)));
+        // Auto-repeat while held changes nothing.
+        assert!(blocked(keys.on_key(VK_L, true, 60)));
+        assert_eq!(keys.on_key(VK_L, false, 90), KeyVerdict { block: true, unlock: true });
+    }
+
+    #[test]
+    fn wrong_or_extra_modifiers_do_not_unlock() {
+        let mut keys = tracker(true, &[]);
+        keys.on_key(VK_LCONTROL, true, 10);
+        keys.on_key(VK_L, true, 20);
+        assert_eq!(keys.on_key(VK_L, false, 30), KeyVerdict { block: true, unlock: false });
+
+        // Ctrl+Alt+Shift+L is not Ctrl+Alt+L.
+        keys.on_key(VK_LMENU, true, 40);
+        keys.on_key(VK_RSHIFT, true, 50);
+        keys.on_key(VK_L, true, 60);
+        assert!(!keys.on_key(VK_L, false, 70).unlock);
+
+        // Releasing Shift makes the next fresh press count.
+        keys.on_key(VK_RSHIFT, false, 80);
+        keys.on_key(VK_L, true, 90);
+        assert!(keys.on_key(VK_L, false, 100).unlock);
+    }
+
+    #[test]
+    fn keys_held_when_the_lock_began_keep_their_release_and_do_not_unlock() {
+        // Locked by the hotkey itself: Ctrl+Alt+L are still physically down.
+        let mut keys = tracker(true, &[VK_LCONTROL, VK_LMENU, VK_L]);
+        // The repeat is swallowed but must not arm the shortcut.
+        assert!(blocked(keys.on_key(VK_L, true, 10)));
+        assert_eq!(keys.on_key(VK_L, false, 20), KeyVerdict { block: false, unlock: false });
+        assert!(!blocked(keys.on_key(VK_LMENU, false, 30)));
+        assert!(!blocked(keys.on_key(VK_LCONTROL, false, 40)));
+        // A second, deliberate press unlocks.
+        keys.on_key(VK_LCONTROL, true, 50);
+        keys.on_key(VK_LMENU, true, 60);
+        keys.on_key(VK_L, true, 70);
+        assert!(keys.on_key(VK_L, false, 80).unlock);
+    }
+
+    #[test]
+    fn right_and_left_modifiers_are_tracked_separately() {
+        let mut keys = tracker(true, &[]);
+        keys.on_key(VK_LCONTROL, true, 10);
+        keys.on_key(VK_RCONTROL, true, 20);
+        keys.on_key(VK_LCONTROL, false, 30);
+        keys.on_key(VK_RMENU, true, 40);
+        keys.on_key(VK_L, true, 50);
+        assert!(keys.on_key(VK_L, false, 60).unlock);
+    }
+
+    #[test]
+    fn missed_releases_are_forgotten_after_an_idle_gap() {
+        let mut keys = tracker(true, &[]);
+        // Shift goes down, its release is never seen (secure desktop).
+        keys.on_key(VK_LSHIFT, true, 10);
+        let later = 10 + KEY_IDLE_RESET_MS + 1;
+        keys.on_key(VK_LCONTROL, true, later);
+        keys.on_key(VK_LMENU, true, later + 10);
+        keys.on_key(VK_L, true, later + 20);
+        assert!(keys.on_key(VK_L, false, later + 30).unlock);
+    }
+
+    #[test]
+    fn idle_reset_survives_tick_count_wraparound() {
+        let mut keys = tracker(true, &[]);
+        keys.on_key(VK_LCONTROL, true, u32::MAX - 5);
+        keys.on_key(VK_LMENU, true, 4);
+        keys.on_key(VK_L, true, 20);
+        assert!(keys.on_key(VK_L, false, 30).unlock);
+    }
+
+    #[test]
+    fn mouse_only_lock_passes_typing_but_still_takes_the_shortcut() {
+        let mut keys = tracker(false, &[]);
+        assert!(!blocked(keys.on_key(VK_A, true, 10)));
+        assert!(!blocked(keys.on_key(VK_A, false, 20)));
+        assert!(!blocked(keys.on_key(VK_LCONTROL, true, 30)));
+        assert!(!blocked(keys.on_key(VK_LMENU, true, 40)));
+        // The main key of the shortcut is not typed into the foreground program.
+        assert!(blocked(keys.on_key(VK_L, true, 50)));
+        assert_eq!(keys.on_key(VK_L, false, 60), KeyVerdict { block: true, unlock: true });
+    }
+
+    #[test]
+    fn out_of_range_key_codes_are_handled() {
+        let mut keys = tracker(true, &[]);
+        assert!(blocked(keys.on_key(0x1FF, true, 10)));
+        assert!(!blocked(keys.on_key(0x1FF, false, 20)));
+    }
+
+    #[test]
+    fn mouse_buttons_wheel_and_movement_follow_their_switches() {
+        let mut mouse = MouseTracker::new(true, false);
+        assert!(!mouse.on_event(MouseEvent::Move));
+        assert!(mouse.on_event(MouseEvent::Wheel));
+        assert!(mouse.on_event(MouseEvent::Button { button: 0, down: true }));
+        assert!(mouse.on_event(MouseEvent::Button { button: 0, down: false }));
+
+        let mut mouse = MouseTracker::new(false, true);
+        assert!(mouse.on_event(MouseEvent::Move));
+        assert!(!mouse.on_event(MouseEvent::Wheel));
+        assert!(!mouse.on_event(MouseEvent::Button { button: 1, down: true }));
+        assert!(!mouse.on_event(MouseEvent::Button { button: 1, down: false }));
+    }
+
+    #[test]
+    fn a_button_held_when_the_lock_began_keeps_its_release() {
+        let mut mouse = MouseTracker::new(true, true);
+        // Left was pressed before the lock: only its release arrives.
+        assert!(!mouse.on_event(MouseEvent::Button { button: 0, down: false }));
+        // X1 and X2 are independent.
+        assert!(mouse.on_event(MouseEvent::Button { button: 3, down: true }));
+        assert!(!mouse.on_event(MouseEvent::Button { button: 4, down: false }));
+        assert!(mouse.on_event(MouseEvent::Button { button: 3, down: false }));
+    }
+}
