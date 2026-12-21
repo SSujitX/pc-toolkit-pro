@@ -97,6 +97,7 @@ pub fn run() {
             commands::updates::set_update_preferences,
             commands::input_lock::get_input_lock_state,
             commands::input_lock::check_input_lock_shortcut,
+            commands::input_lock::check_input_lock_unlock_word,
             commands::input_lock::set_input_lock_settings,
             commands::input_lock::lock_input,
             commands::input_lock::unlock_input,
