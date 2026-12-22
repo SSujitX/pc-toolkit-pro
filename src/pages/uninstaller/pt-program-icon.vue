@@ -57,7 +57,6 @@ const style = computed(() => ({
   border-radius: var(--radius-tag);
   background: oklch(0.9 0.05 var(--hue));
   color: oklch(0.38 0.09 var(--hue));
-  font-family: var(--font-display);
   font-size: calc(var(--size) * 0.38);
   font-weight: 600;
 }
