@@ -1,16 +1,19 @@
 //! Root resolution: base folders, env overrides, glob / child expansion, safety
 //! validation, and cross-rule ownership.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use super::catalog::{BaseVar, CatalogRule, ChildSelector, RootSpec, RuleKind};
 use super::matcher::glob_match;
+use crate::folder_tree::run_tree;
 use super::safety::{
     drive_root, is_link_like, is_strict_descendant, path_key, validate_root, RootPolicy,
     RootRefusal, SafetyContext,
 };
+use crate::cleaner::operation_generation;
 
 /// Resolved base folders. `from_env` reads the process environment.
 #[derive(Debug, Clone, Default)]
@@ -216,24 +219,43 @@ pub(crate) fn resolve_rule(rule: &CatalogRule, bases: &BaseDirs, safety: &Safety
 /// whether or not that rule is selected, so an unselected child rule protects
 /// its files and nothing is counted twice.
 pub(crate) fn ownership_exclusions(resolved: &[ResolvedRule]) -> Vec<HashSet<String>> {
-    resolved
-        .iter()
-        .enumerate()
-        .map(|(i, rule)| {
-            let mut excluded = HashSet::new();
-            for (j, other) in resolved.iter().enumerate() {
-                if i == j {
-                    continue;
-                }
-                for inner in &other.roots {
-                    if rule.roots.iter().any(|outer| is_strict_descendant(inner, outer)) {
-                        excluded.insert(path_key(inner));
-                    }
+    let mut owners: HashMap<String, Vec<usize>> = HashMap::new();
+    for (index, rule) in resolved.iter().enumerate() {
+        for root in &rule.roots {
+            owners.entry(path_key(root)).or_default().push(index);
+        }
+    }
+    let mut excluded = vec![HashSet::new(); resolved.len()];
+    for (inner, inner_owners) in &owners {
+        for (end, _) in inner.match_indices('\\') {
+            for &outer in owners.get(&inner[..end]).into_iter().flatten() {
+                // A folder that several rules share belongs to the others as well.
+                if inner_owners.iter().any(|&owner| owner != outer) {
+                    excluded[outer].insert(inner.clone());
                 }
             }
-            excluded
-        })
-        .collect()
+        }
+    }
+    excluded
+}
+
+/// The roots of every catalog rule, resolved once per scan or cleanup and shared by everything
+/// that runs in it.
+pub(crate) fn resolve_catalog(rules: &'static [CatalogRule]) -> Arc<Vec<ResolvedRule>> {
+    static LAST: Mutex<Option<(u64, Arc<Vec<ResolvedRule>>)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let generation = operation_generation();
+    if let Some((_, resolved)) = last.as_ref().filter(|(at, _)| *at == generation) {
+        return Arc::clone(resolved);
+    }
+    let (bases, safety) = (BaseDirs::from_env(), SafetyContext::from_env());
+    let slots: Vec<OnceLock<ResolvedRule>> = rules.iter().map(|_| OnceLock::new()).collect();
+    run_tree((0..rules.len()).collect(), &|i: usize, _| {
+        let _ = slots[i].set(resolve_rule(&rules[i], &bases, &safety));
+    });
+    let resolved = Arc::new(slots.into_iter().map(|slot| slot.into_inner().unwrap_or_default()).collect::<Vec<_>>());
+    *last = Some((generation, Arc::clone(&resolved)));
+    resolved
 }
 
 #[cfg(test)]
