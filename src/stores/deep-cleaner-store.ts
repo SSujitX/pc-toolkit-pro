@@ -8,6 +8,7 @@ import {
   selectableByAll,
   type DeepCleanupDrive,
   type DeepCleanupGroup,
+  type DeepCleanupLateResult,
   type DeepCleanupProgress,
   type DeepCleanupRuleExecResult,
   type DeepCleanupResult,
@@ -19,12 +20,21 @@ import { isCancelledError } from '@/lib/utils/errors';
 import { useAppStore } from './app-store';
 import { useHistoryStore } from './history-store';
 
+/** Listens for the whole session once the first scan starts; late results outlive the scan call. */
+let watchingLate: Promise<unknown> | null = null;
+/** Late results that arrived before their scan was applied. */
+let earlyLate: DeepCleanupLateResult[] = [];
+
 export const useDeepCleanerStore = defineStore('deepCleaner', {
   state: () => ({
     rules: [] as DeepCleanupRule[],
     groups: [...DEEP_CLEANUP_GROUPS] as DeepCleanupGroup[],
     isAdmin: false,
+    /** The scan `rules` belong to. */
+    scanId: 0,
     loading: false,
+    /** The running operation deletes; false while it only scans. */
+    cleaning: false,
     /** Epoch ms when the running scan / clean started (drives the elapsed clock). */
     busySince: null as number | null,
     progress: null as DeepCleanupProgress | null,
@@ -63,7 +73,14 @@ export const useDeepCleanerStore = defineStore('deepCleaner', {
       this.result = null;
       this.progress = null;
       this.log = [];
+      this.scanId = 0;
+      earlyLate = [];
+      watchingLate ??= DeepCleanerService.watchLateResults((late) => this.applyLate(late)).catch(() => {
+        // Without the listener an unknown size simply stays unknown.
+        watchingLate = null;
+      });
       try {
+        await watchingLate;
         const scan = await DeepCleanerService.scanWithProgress((p) => {
           this.progress = p;
         });
@@ -72,6 +89,8 @@ export const useDeepCleanerStore = defineStore('deepCleaner', {
         this.isAdmin = scan.isAdmin;
         this.hasScanned = true;
         this.selectionMode = 'smart';
+        this.scanId = scan.scanId;
+        earlyLate.splice(0).forEach((late) => this.applyLate(late));
       } catch (error) {
         if (!isCancelledError(error)) app.reportError(error);
       } finally {
@@ -80,6 +99,18 @@ export const useDeepCleanerStore = defineStore('deepCleaner', {
         this.progress = null;
         app.setBusy(PAGE_IDS.deepCleaner, false);
       }
+    },
+    /** A slow tool reported its size: fill in the row that said "Measuring". */
+    applyLate(late: DeepCleanupLateResult) {
+      if (this.loading && !this.scanId) {
+        earlyLate.push(late);
+        return;
+      }
+      if (late.scanId !== this.scanId) return;
+      const index = this.rules.findIndex((r) => r.id === late.rule.id);
+      if (index < 0 || this.rules[index].reason !== 'measuring') return;
+      const chosen = this.rules[index].selected || (this.selectionMode === 'smart' && late.rule.selected);
+      this.rules[index] = { ...late.rule, selected: chosen && isReclaimable(late.rule) };
     },
     // Selection mutates `selected` in place: rebuilding the rule array on every checkbox
     // invalidated every rule-derived computed and re-rendered the whole list.
@@ -118,6 +149,7 @@ export const useDeepCleanerStore = defineStore('deepCleaner', {
       if (!ruleIds.length) return;
       app.setBusy(PAGE_IDS.deepCleaner, true);
       this.loading = true;
+      this.cleaning = true;
       this.busySince = Date.now();
       this.progress = null;
       this.result = null;
@@ -147,6 +179,7 @@ export const useDeepCleanerStore = defineStore('deepCleaner', {
         if (!isCancelledError(error)) app.reportError(error);
       } finally {
         this.loading = false;
+        this.cleaning = false;
         this.busySince = null;
         this.progress = null;
         app.setBusy(PAGE_IDS.deepCleaner, false);
