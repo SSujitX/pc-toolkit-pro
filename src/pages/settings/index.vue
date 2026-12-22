@@ -139,7 +139,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <PtPageShell :title="t('settings.title')" narrow>
+  <PtPageShell :title="t('settings.title')">
     <section class="pt-sheet">
       <h2>{{ t('settings.groups.updates') }}</h2>
       <div class="pt-panel">
