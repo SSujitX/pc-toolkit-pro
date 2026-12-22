@@ -44,9 +44,7 @@ mod recycle_imp {
 
     use windows::core::{implement, Ref, Result as WinResult, HRESULT, HSTRING, PCWSTR};
     use windows::Win32::Foundation::E_ABORT;
-    use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
-    };
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
     use windows::Win32::UI::Shell::{
         FileOperation, IFileOperation, IFileOperationProgressSink, IFileOperationProgressSink_Impl,
         IShellItem, SHCreateItemFromParsingName, FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE, FOF_ALLOWUNDO,
@@ -54,6 +52,7 @@ mod recycle_imp {
     };
 
     use super::{delete_flags_recycle, WOULD_DELETE_PERMANENTLY};
+    use crate::com::ComScope;
     use crate::{PlatformError, PlatformResult};
 
     /// Aborts any delete the copy engine would perform without the Recycle Bin.
@@ -154,10 +153,9 @@ mod recycle_imp {
     pub(super) fn recycle(path: &Path) -> PlatformResult<()> {
         // IFileOperation needs a single-threaded apartment. A caller thread that already joined
         // the MTA cannot switch, so the operation then runs on a short-lived STA thread.
-        if unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok() {
-            let result = recycle_on_sta(path);
-            unsafe { CoUninitialize() };
-            return result;
+        let com = ComScope::single_threaded();
+        if com.owned() {
+            return recycle_on_sta(path);
         }
         std::thread::scope(|scope| scope.spawn(|| recycle(path)).join())
             .unwrap_or_else(|_| Err(PlatformError::OperationFailed("recycleFailed".into())))
@@ -258,13 +256,13 @@ pub fn resolve_shortcut(link: &Path) -> Option<PathBuf> {
     {
         use windows::core::{Interface, HSTRING};
         use windows::Win32::System::Com::{
-            CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, CLSCTX_INPROC_SERVER,
-            COINIT_APARTMENTTHREADED, STGM_READ,
+            CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ,
         };
         use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 
-        let initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
-        let result = (|| {
+        // Shell links also work on a thread that already joined the MTA.
+        let _com = crate::com::ComScope::single_threaded();
+        (|| {
             let shell_link: IShellLinkW =
                 unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }.ok()?;
             let persist: IPersistFile = shell_link.cast().ok()?;
@@ -275,11 +273,7 @@ pub fn resolve_shortcut(link: &Path) -> Option<PathBuf> {
             let end = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
             let target = String::from_utf16_lossy(&buf[..end]);
             (!target.trim().is_empty()).then(|| PathBuf::from(target))
-        })();
-        if initialized {
-            unsafe { CoUninitialize() };
-        }
-        result
+        })()
     }
     #[cfg(not(windows))]
     {
