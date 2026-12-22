@@ -14,7 +14,7 @@ defineProps<{ label: string }>();
   width: 22px;
   height: 22px;
   place-items: center;
-  font-size: 14px;
+  font-size: var(--text-body);
   line-height: 1;
 }
 </style>
