@@ -152,7 +152,7 @@ fn exec_catalog_rule(
     }
     match rule.kind {
         RuleKind::Special(kind) => {
-            let outcome = execute_special(kind, &SpecialContext { is_admin: env.is_admin });
+            let outcome = execute_special(kind, &SpecialContext::new(env.is_admin, Default::default()));
             DeepCleanupRuleExecResult {
                 id: id.to_string(),
                 status: outcome.status,
