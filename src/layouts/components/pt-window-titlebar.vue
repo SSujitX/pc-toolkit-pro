@@ -160,12 +160,12 @@ async function optimizeFromGauge() {
   gap: 7px;
   margin: 0;
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--text-small);
   white-space: nowrap;
 }
 .readout strong {
   color: var(--foreground);
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
 }
 .readout .pt-cells {
   --cell: 4px;
@@ -184,9 +184,9 @@ async function optimizeFromGauge() {
   border: 0;
   border-radius: var(--radius-control);
   background: color-mix(in oklab, var(--primary) 12%, transparent);
-  color: var(--primary);
+  color: var(--primary-ink);
   font: inherit;
-  font-size: 0.75rem;
+  font-size: var(--text-small);
   white-space: nowrap;
   cursor: pointer;
 }
@@ -246,13 +246,13 @@ async function optimizeFromGauge() {
   /* Starts at 12 o'clock, like the ring on the PC Care page. */
   background:
     radial-gradient(circle at center, var(--workspace) 0 64%, transparent 66%),
-    conic-gradient(var(--primary) calc(var(--mem) * 1%), var(--cell-empty) 0);
+    conic-gradient(var(--data) calc(var(--mem) * 1%), var(--cell-empty) 0);
   color: var(--foreground);
   transition: --mem 900ms cubic-bezier(0.22, 1, 0.36, 1);
   cursor: pointer;
 }
 .memory-circle:hover:not(:disabled) {
-  color: var(--primary);
+  color: var(--primary-ink);
 }
 .memory-circle.busy {
   cursor: progress;
@@ -278,12 +278,12 @@ async function optimizeFromGauge() {
   }
 }
 .memory-circle-value {
-  font-size: 0.6875rem;
+  font-size: var(--text-meta);
   line-height: 1;
 }
 .controls {
   display: flex;
-  height: 34px;
+  height: 100%;
   width: var(--window-controls-width);
   flex: none;
   align-items: stretch;
