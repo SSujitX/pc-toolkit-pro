@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { Layers } from '@lucide/vue';
+import PtDialButton from '@/components/custom/pt-dial-button.vue';
 import PtEmptyState from '@/components/custom/pt-empty-state.vue';
 import PtPageShell from '@/components/custom/pt-page-shell.vue';
 import PtOperationWorkspace from '@/components/custom/pt-operation-workspace.vue';
@@ -41,6 +42,10 @@ const COVERED_GROUPS: readonly DeepCleanupGroup[] = [
   'ai',
 ];
 
+/** One dial segment per area; pointing at an area lifts its segment. */
+const pointed = ref<number | null>(null);
+const coveredSegments = COVERED_GROUPS.map(() => 'ready' as const);
+
 const isBusy = computed(() => store.loading);
 const showResults = computed(
   () => store.hasScanned && !isBusy.value && (store.visibleRules.length > 0 || store.rules.length > 0)
@@ -56,6 +61,7 @@ const groupNav = computed(() =>
     id: group,
     label: t(`deepCleaner.groups.${group}`),
     count: groupCount(store.rules, group),
+    selected: store.selectedRules.filter((r) => r.group === group).length,
     bytes: groupBytes(store.rules, group),
   })).filter((g) => g.count > 0)
 );
@@ -90,7 +96,7 @@ const progressPct = computed(() => {
   return 0;
 });
 
-const isCleaning = computed(() => store.progress?.phase === 'executing');
+const isCleaning = computed(() => store.cleaning);
 const statusTitle = computed(() =>
   isCleaning.value ? t('deepCleaner.cleaningTitle') : t('deepCleaner.analyzingTitle')
 );
@@ -104,24 +110,16 @@ const sourceValue = computed(() => {
 });
 
 const stats = computed(() => {
-  if (isCleaning.value) {
-    return [
-      { label: t('deepCleaner.selected'), value: String(selectedCount.value) },
-      { label: t('deepCleaner.estimated'), value: formatBytes(selectedBytes.value) },
-      { label: t('common.elapsed'), value: t('common.elapsedSeconds', { count: elapsedSec.value }) },
-    ];
-  }
   return [
-    {
-      label: t('deepCleaner.filesChecked'),
-      value: (store.progress?.itemsScanned ?? 0).toLocaleString(),
-    },
-    {
-      label: t('deepCleaner.dataScanned'),
-      value: formatBytes(store.progress?.bytesScanned ?? 0),
-    },
+    { label: t('deepCleaner.selected'), value: String(selectedCount.value) },
+    { label: t('deepCleaner.estimated'), value: formatBytes(selectedBytes.value) },
     { label: t('common.elapsed'), value: t('common.elapsedSeconds', { count: elapsedSec.value }) },
   ];
+});
+/** Counts up inside the dial while scanning. */
+const filesChecked = computed(() => {
+  const count = store.progress?.itemsScanned ?? 0;
+  return t('deepCleaner.filesChecked', { count: count.toLocaleString() }, count);
 });
 
 const selectionOptions = computed(() => [
@@ -230,6 +228,7 @@ function modifiedLabel(rule: DeepCleanupRule): string {
 }
 
 function sizeLabel(rule: DeepCleanupRule): string {
+  if (rule.reason === 'measuring') return t('deepCleaner.special.measuring');
   return rule.status === 'unmeasured' ? t('deepCleaner.special.sizeUnknown') : formatBytes(rule.bytes);
 }
 
@@ -248,14 +247,6 @@ function reasonHint(rule: DeepCleanupRule): string {
         :drives="store.drives"
         @toggle="store.setDriveSelected"
       />
-      <button
-        type="button"
-        class="pt-btn"
-        :class="{ 'pt-btn-primary': !showResults }"
-        @click="store.scan()"
-      >
-        {{ showResults ? t('deepCleaner.scanAgain') : t('deepCleaner.startScan') }}
-      </button>
     </template>
 
     <PtOperationWorkspace
@@ -265,13 +256,15 @@ function reasonHint(rule: DeepCleanupRule): string {
       :source-value="sourceValue"
       :progress="progressPct"
       :stats="stats"
-      :hint="isCleaning ? t('deepCleaner.cleanHint') : t('deepCleaner.scanHint')"
+      :hint="isCleaning ? t('deepCleaner.cleanHint') : undefined"
       :icon="Layers"
+      :in-place="!isCleaning"
+      :detail="isCleaning ? undefined : filesChecked"
       :cancel-label="t('common.cancel')"
       @cancel="store.cancel()"
     />
 
-    <div v-else-if="showResults && foundCount > 0" class="results">
+    <div v-if="!isBusy && showResults && foundCount > 0" class="results">
       <PtDeepCleanupResult
         v-if="store.result"
         :result="store.result"
@@ -279,21 +272,23 @@ function reasonHint(rule: DeepCleanupRule): string {
         @dismiss="store.dismissResult()"
       />
 
-      <header class="summary">
-        <h2>
-          {{ t('deepCleaner.summary', { size: formatBytes(foundBytes) }) }}
-          <small>{{ t('deepCleaner.summaryCount', { count: foundCount }, foundCount) }}</small>
-        </h2>
-        <label class="mode">
-          <span>{{ t('deepCleaner.selectionLabel') }}</span>
-          <PtSoftSelect
-            class="mode-select"
-            :model-value="store.selectionMode"
-            :options="selectionOptions"
-            :aria-label="t('deepCleaner.selectionLabel')"
-            @update:model-value="onSelectionMode"
-          />
-        </label>
+      <header class="pt-result-head">
+        <div>
+          <h2>{{ t('deepCleaner.summary', { size: formatBytes(foundBytes) }) }}</h2>
+          <p>{{ t('deepCleaner.summaryCount', { count: foundCount }, foundCount) }}</p>
+        </div>
+        <div class="pt-result-tools">
+          <label>
+            <span>{{ t('deepCleaner.selectionLabel') }}</span>
+            <PtSoftSelect
+              :model-value="store.selectionMode"
+              :options="selectionOptions"
+              :aria-label="t('deepCleaner.selectionLabel')"
+              @update:model-value="onSelectionMode"
+            />
+          </label>
+          <button type="button" class="pt-btn" @click="store.scan()">{{ t('deepCleaner.scanAgain') }}</button>
+        </div>
       </header>
 
       <div class="browser">
@@ -310,6 +305,7 @@ function reasonHint(rule: DeepCleanupRule): string {
             <span class="pt-cells" aria-hidden="true">
               <span class="fill" data-tone="reclaim" :style="{ '--value': groupShare(group.bytes) }" />
             </span>
+            <small>{{ t('deepCleaner.groupSelected', { selected: group.selected, count: group.count }) }}</small>
           </button>
         </nav>
 
@@ -375,8 +371,8 @@ function reasonHint(rule: DeepCleanupRule): string {
       </div>
 
       <footer class="pt-action-bar">
-        <span>
-          {{ t('deepCleaner.footerSelected', { count: selectedCount, size: formatBytes(selectedBytes) }, selectedCount) }}
+        <span class="picked">
+          {{ selectedBytes ? t('deepCleaner.footerSelected', { size: formatBytes(selectedBytes) }) : '' }}
         </span>
         <button
           type="button"
@@ -384,22 +380,42 @@ function reasonHint(rule: DeepCleanupRule): string {
           :disabled="selectedCount === 0"
           @click="confirmOpen = true"
         >
-          {{ t('deepCleaner.clean') }}
+          {{ t('deepCleaner.cleanCount', { count: selectedCount }, selectedCount) }}
         </button>
       </footer>
     </div>
 
-    <PtEmptyState
-      v-else-if="showResults"
-      class="empty"
-      :title="t('deepCleaner.emptyClean')"
-      :description="t('deepCleaner.emptyCleanBody')"
-    />
+    <div v-else-if="!isBusy && showResults" class="results">
+      <!-- Everything was cleaned: the result still says how much that freed. -->
+      <PtDeepCleanupResult
+        v-if="store.result"
+        :result="store.result"
+        :rules="store.rules"
+        @dismiss="store.dismissResult()"
+      />
+      <PtEmptyState class="empty" :title="t('deepCleaner.emptyClean')" :description="t('deepCleaner.emptyCleanBody')">
+        <button type="button" class="pt-btn again" @click="store.scan()">{{ t('deepCleaner.scanAgain') }}</button>
+      </PtEmptyState>
+    </div>
 
-    <div v-else class="covers">
-      <p>{{ t('deepCleaner.intro') }}</p>
-      <dl class="pt-panel">
-        <div v-for="group in COVERED_GROUPS" :key="group" class="pt-divided">
+    <!-- Stays while the scan runs, so the dial turns into progress without anything moving. -->
+    <div v-else-if="!isCleaning" class="covers" :data-busy="isBusy || undefined">
+      <section v-if="!isBusy" class="pt-stage">
+        <PtDialButton
+          class="scan"
+          :segments="coveredSegments"
+          :highlight="pointed"
+          :title="t('deepCleaner.scan')"
+          :detail="t('deepCleaner.areaCount', { count: COVERED_GROUPS.length })"
+          @click="store.scan()"
+        />
+        <p>{{ t('deepCleaner.intro') }}</p>
+      </section>
+      <header class="pt-section-head">
+        <h2 class="pt-section-title">{{ t('deepCleaner.coversTitle') }}</h2>
+      </header>
+      <dl class="pt-panel pt-choices" @mouseleave="pointed = null">
+        <div v-for="(group, i) in COVERED_GROUPS" :key="group" class="pt-choice" @mouseenter="pointed = i">
           <dt>{{ t(`deepCleaner.groups.${group}`) }}</dt>
           <dd>{{ t(`deepCleaner.covers.${group}`) }}</dd>
         </div>
@@ -421,46 +437,15 @@ function reasonHint(rule: DeepCleanupRule): string {
   min-height: 0;
   flex: 1;
   flex-direction: column;
-  gap: 12px;
-  padding-bottom: 14px;
-}
-.summary {
-  display: flex;
-  flex: none;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 20px;
-}
-.summary h2 {
-  margin: 0;
-  font-size: 1.5rem;
-  line-height: 1.2;
-}
-.summary small {
-  margin-left: 6px;
-  color: var(--muted-foreground);
-  font-family: var(--font-ui);
-  font-size: 0.8125rem;
-  font-stretch: 100%;
-  font-weight: 400;
-}
-.mode {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  color: var(--muted-foreground);
-  font-size: 0.8125rem;
-}
-.mode-select {
-  width: 168px;
+  gap: 16px;
+  padding-bottom: 20px;
 }
 .browser {
   display: grid;
   min-height: 0;
   flex: 1;
-  grid-template-columns: 224px minmax(0, 1fr);
-  gap: 16px;
+  grid-template-columns: 236px minmax(0, 1fr);
+  gap: 20px;
 }
 .groups {
   display: flex;
@@ -479,7 +464,7 @@ function reasonHint(rule: DeepCleanupRule): string {
   border-radius: var(--radius-control);
   background: transparent;
   color: inherit;
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
   text-align: left;
   cursor: pointer;
 }
@@ -493,7 +478,12 @@ function reasonHint(rule: DeepCleanupRule): string {
   font-weight: 600;
 }
 .groups strong {
-  font-size: 0.9375rem;
+  font-size: var(--text-section);
+}
+.groups small {
+  grid-column: 1 / -1;
+  color: var(--muted-foreground);
+  font-size: var(--text-small);
 }
 .groups .pt-cells {
   --cell: 5px;
@@ -508,21 +498,21 @@ function reasonHint(rule: DeepCleanupRule): string {
 }
 .detail header {
   display: flex;
-  min-height: 42px;
+  min-height: 50px;
   flex: none;
   align-items: center;
   gap: 12px;
-  padding: 0 14px;
+  padding: 0 18px;
   border-bottom: 1px solid var(--border);
 }
 .detail h3 {
   margin: 0;
-  font-size: 0.9375rem;
+  font-size: var(--text-section);
 }
 .detail header span {
   flex: 1;
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--text-small);
   font-variant-numeric: tabular-nums;
 }
 .detail .pt-notice {
@@ -539,10 +529,10 @@ function reasonHint(rule: DeepCleanupRule): string {
 }
 .detail label {
   display: flex;
-  min-height: 44px;
+  min-height: 48px;
   align-items: center;
   gap: 12px;
-  padding: 5px 14px;
+  padding: 5px 18px;
   cursor: pointer;
 }
 .detail label:hover {
@@ -559,13 +549,13 @@ function reasonHint(rule: DeepCleanupRule): string {
   gap: 4px 8px;
 }
 .rule-name strong {
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
   font-weight: 600;
 }
 .rule-copy small {
   display: block;
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--text-small);
   line-height: 1.45;
 }
 .rule-copy .outcome {
@@ -575,53 +565,60 @@ function reasonHint(rule: DeepCleanupRule): string {
   color: var(--success);
 }
 .rule-copy .outcome[data-status='failed'] {
-  color: var(--destructive);
+  color: var(--destructive-ink);
 }
 .size {
   flex: none;
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
   font-variant-numeric: tabular-nums;
   font-weight: 600;
 }
-.pt-action-bar span {
-  font-size: 0.8125rem;
+.again {
+  margin-top: 14px;
+}
+.picked {
+  flex: 1;
+  color: var(--muted-foreground);
+  text-align: right;
   font-variant-numeric: tabular-nums;
 }
 .empty {
   flex: 1;
 }
 .covers {
+  min-height: 0;
   overflow: auto;
-  padding-bottom: 20px;
+  padding-bottom: 28px;
 }
-.covers > p {
-  margin: 0 0 12px;
-  color: var(--muted-foreground);
-  font-size: 0.8125rem;
-  line-height: 1.55;
+/* As tall as the working view, plus the gap below it, so the list stays where it is
+   when the scan starts. */
+.covers .pt-stage {
+  min-height: 372px;
+}
+.covers .pt-stage p {
+  margin-top: 14px;
 }
 .covers dl {
   margin: 0;
 }
 .covers dl > div {
-  display: grid;
-  min-height: 46px;
-  grid-template-columns: 170px minmax(0, 1fr);
-  align-items: baseline;
-  gap: 16px;
-  padding: 13px 16px;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px;
+}
+.covers[data-busy] :is(dl, header) {
+  opacity: 0.6;
 }
 .covers dt {
-  font-family: var(--font-display);
-  font-size: 0.9375rem;
-  font-stretch: 87.5%;
   font-weight: 600;
+  line-height: 20px;
 }
 .covers dd {
   margin: 0;
   color: var(--muted-foreground);
-  font-size: 0.8125rem;
-  line-height: 1.5;
+  font-size: var(--text-small);
+  line-height: 19px;
+  text-wrap: pretty;
 }
 @media (max-width: 860px) {
   .browser {
