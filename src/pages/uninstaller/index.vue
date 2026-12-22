@@ -388,9 +388,11 @@ function onSort(value: string | number) {
   height: 172px;
   flex-direction: column;
   gap: 2px;
+  width: min(440px, 100%);
   margin: 12px 0 0;
   padding: 8px 0 0;
   overflow: hidden;
+  text-align: left;
   border-top: 1px solid var(--border);
   list-style: none;
 }
@@ -400,7 +402,7 @@ function onSort(value: string | number) {
   min-height: 26px;
   align-items: center;
   gap: 10px;
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
   transition: opacity 260ms ease;
 }
 .listing-feed li:first-child {
@@ -415,7 +417,7 @@ function onSort(value: string | number) {
 }
 .feed-ok {
   flex: none;
-  color: var(--primary);
+  color: var(--primary-ink);
 }
 .feed-busy {
   --spinner-size: 13px;
@@ -442,7 +444,7 @@ function onSort(value: string | number) {
   flex: 1;
   flex-direction: column;
   gap: 10px;
-  padding-bottom: 14px;
+  padding-bottom: 20px;
 }
 .toolbar {
   display: flex;
@@ -458,7 +460,7 @@ function onSort(value: string | number) {
   align-items: center;
   gap: 10px;
   color: var(--muted-foreground);
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
 }
 .sort-select {
   width: 140px;
@@ -468,15 +470,15 @@ function onSort(value: string | number) {
 }
 .removed {
   flex: none;
-  padding: 10px 14px;
+  padding: 10px 18px;
   border: 1px solid color-mix(in oklab, var(--reclaim) 45%, var(--border));
   border-radius: var(--radius-panel);
   background: color-mix(in oklab, var(--reclaim) 11%, var(--card));
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
 }
 .removed h2 {
   margin: 0 0 4px;
-  font-size: 0.9375rem;
+  font-size: var(--text-section);
 }
 .removed ul {
   margin: 0;
@@ -502,7 +504,7 @@ function onSort(value: string | number) {
 .removed small {
   margin-left: 8px;
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--text-small);
 }
 .quiet {
   color: var(--muted-foreground);
@@ -517,17 +519,17 @@ function onSort(value: string | number) {
 .list-head,
 .row {
   display: grid;
-  grid-template-columns: 15px minmax(0, 1fr) 104px 84px 84px;
+  grid-template-columns: 18px minmax(0, 1fr) 104px 84px 88px;
   align-items: center;
   gap: 14px;
-  padding: 0 14px;
+  padding: 0 18px;
 }
 .list-head {
   min-height: 34px;
   flex: none;
   border-bottom: 1px solid var(--border);
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--text-small);
   font-variant-numeric: tabular-nums;
 }
 .list ul {
@@ -541,7 +543,7 @@ function onSort(value: string | number) {
 .row {
   min-height: var(--layout-result-row-height);
   border-bottom: 1px solid color-mix(in oklab, var(--border) 60%, transparent);
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
 }
 .row:last-child {
   border-bottom: 0;
@@ -579,7 +581,7 @@ function onSort(value: string | number) {
 .name-copy small {
   display: block;
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--text-small);
 }
 .date,
 .size {
@@ -598,13 +600,13 @@ function onSort(value: string | number) {
   display: flex;
   align-items: center;
   gap: 14px;
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
   font-variant-numeric: tabular-nums;
 }
 @media (max-width: 800px) {
   .list-head,
   .row {
-    grid-template-columns: 15px minmax(0, 1fr) 84px 84px;
+    grid-template-columns: 18px minmax(0, 1fr) 84px 88px;
   }
   .date {
     display: none;
