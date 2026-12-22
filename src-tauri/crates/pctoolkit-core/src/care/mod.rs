@@ -81,6 +81,8 @@ pub enum CareCategoryState {
     Skipped,
     /// The scan of this category failed (diagnostic in `reason`).
     Failed,
+    /// Not finished when the other checks were; its result follows (`engine::CareLateResult`).
+    Checking,
 }
 
 /// How safe it is to fix an item; drives default selection and Auto fix.
@@ -243,6 +245,12 @@ pub trait CareCategory: Send + Sync {
     /// the engine has measured real timings.
     fn default_weight_ms(&self) -> u64 {
         1_000
+    }
+
+    /// True for checks that wait for a download or a slow Windows service. When every other check
+    /// is done, the scan returns and the result of this one is delivered as soon as it is there.
+    fn can_finish_later(&self) -> bool {
+        false
     }
 
     /// Read-only scan. Must not change the system. Return state Skipped when `ctx.should_stop()`.
