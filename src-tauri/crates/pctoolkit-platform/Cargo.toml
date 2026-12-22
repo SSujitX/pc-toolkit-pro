@@ -38,6 +38,7 @@ windows = { version = "0.61", features = [
   "Win32_System_Ole",
   "Win32_System_SecurityCenter",
   "Win32_System_UpdateAgent",
+  "Win32_System_Wmi",
   "Win32_NetworkManagement_WindowsFirewall",
   "Win32_Graphics_Gdi",
   "Foundation",
