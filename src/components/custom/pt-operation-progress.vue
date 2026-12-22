@@ -26,7 +26,7 @@ defineProps<{ current: number; total: number; message?: string }>();
 }
 p {
   margin: 0;
-  font-size: 0.75rem;
+  font-size: var(--text-small);
   color: var(--muted-foreground);
 }
 </style>
