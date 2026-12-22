@@ -395,8 +395,14 @@ pub fn start_auto_clean_schedule() {
     let _ = LAST_OPTIMIZE_MS.compare_exchange(0, now, Ordering::SeqCst, Ordering::SeqCst);
 }
 
+fn another_operation_runs() -> bool {
+    crate::cleaner::is_busy() || crate::care::engine::is_busy() || crate::uninstaller::is_busy()
+}
+
 /// One scheduler tick: reads the saved settings and free memory, runs the selected areas when the
-/// policy says so. Returns `None` when nothing was due (or another optimize is running).
+/// policy says so. Returns `None` when nothing was due, another optimize is running, or a scheduled
+/// run waits for a scan or cleanup to finish. Call it from a thread of its own: it lowers the
+/// thread's priority.
 /// Runs without UI, so privileged areas are skipped honestly when the process is not elevated.
 pub fn auto_clean_tick() -> Option<(OptimizeReason, CoreResult<MemoryOptimizeResult>)> {
     let settings = load_settings();
@@ -416,6 +422,13 @@ pub fn auto_clean_tick() -> Option<(OptimizeReason, CoreResult<MemoryOptimizeRes
         LAST_OPTIMIZE_MS.load(Ordering::SeqCst),
         LAST_LOW_MEMORY_MS.load(Ordering::SeqCst),
     )?;
+    // A scheduled clean drops the files a running scan is reading and would slow both down; the
+    // next tick tries again. Too little memory cannot wait.
+    if reason == OptimizeReason::Schedule && another_operation_runs() {
+        return None;
+    }
+    // Nobody waits for this clean, so programs in use go first.
+    pctoolkit_platform::lower_thread_priority();
     let result = optimize_memory(
         OptimizeMemoryRequest {
             areas: None,
@@ -449,6 +462,9 @@ fn format_area_line(outcome: &AreaOutcome) -> String {
         Some("skippedNeedAdmin") => format!("{area}: skipped, needs administrator rights"),
         Some("skippedUnsupportedOs") => format!("{area}: skipped, not available on this Windows version"),
         Some(detail) => format!("{area}: {status} ({})", code_label(detail).to_lowercase()),
+        None if outcome.elapsed_ms >= 1_000 => {
+            format!("{area}: {status} in {:.1} s", outcome.elapsed_ms as f64 / 1_000.0)
+        }
         None => format!("{area}: {status}"),
     }
 }
