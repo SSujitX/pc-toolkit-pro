@@ -10,6 +10,7 @@ import {
   type CareCategoryScan,
   type CareFixReport,
   type CareItem,
+  type CareLateResult,
   type CareProgress,
   type CareScanReport,
   isSelectableNow,
@@ -75,21 +76,29 @@ function loadPreferences(): CarePreferences {
   };
 }
 
-function selectionFor(report: CareScanReport, mode: CareSelectionMode): Record<string, boolean> {
+function selectionFor(
+  categories: CareCategoryScan[],
+  isAdmin: boolean,
+  mode: CareSelectionMode
+): Record<string, boolean> {
   const map: Record<string, boolean> = {};
-  for (const cat of report.categories) {
+  for (const cat of categories) {
     for (const item of cat.items) {
       if (!item.fixable) continue;
       map[careItemKey(item)] =
         mode === 'smart'
-          ? isSmartPick(item, report.isAdmin)
+          ? isSmartPick(item, isAdmin)
           : mode === 'all'
-            ? isSelectableNow(item, report.isAdmin)
+            ? isSelectableNow(item, isAdmin)
             : false;
     }
   }
   return map;
 }
+
+/** Late results that arrived before the report they belong to. */
+let earlyLateResults: CareLateResult[] = [];
+let lateListener: Promise<unknown> | null = null;
 
 export const useCareStore = defineStore('care', {
   state: () => {
@@ -147,9 +156,15 @@ export const useCareStore = defineStore('care', {
     fixableItems(): CareItem[] {
       return this.scans.flatMap((c: CareCategoryScan) => c.items.filter((i) => i.fixable));
     },
-    /** First running category in display order (target of Skip). */
+    /** Checks whose result is still to come although the scan has returned. */
+    pendingChecks(): number {
+      return this.scans.filter((c: CareCategoryScan) => c.state === 'checking').length;
+    },
+    /** The check named in the headline, which is also the one Skip ends. */
     runningCategory(state): CareCategoryId | null {
-      return state.progress?.categories.find((c) => c.status === 'running')?.category ?? null;
+      const running = state.progress?.categories.filter((c) => c.status === 'running') ?? [];
+      const named = running.find((c) => c.category === state.progress?.currentCategory);
+      return (named ?? running[0])?.category ?? null;
     },
   },
   actions: {
@@ -202,20 +217,20 @@ export const useCareStore = defineStore('care', {
         elapsedMs: 0,
       };
       let autoFixNext = false;
+      earlyLateResults = [];
       try {
+        lateListener ??= CareService.onLateResult((late) => this.addLateResult(late));
+        await lateListener;
         const report = await CareService.scanWithProgress([...this.selectedCategories], (p) => {
           this.progress = p;
         });
         this.report = report;
-        this.selection = selectionFor(report, 'smart');
+        this.selection = selectionFor(report.categories, report.isAdmin, 'smart');
         this.selectionMode = 'smart';
-        this.lastSummary = {
-          atMs: Date.now(),
-          issues: this.totalIssues,
-          bytes: this.totalBytes,
-          categories: report.categories.length,
-        };
-        writeJson(LAST_KEY, this.lastSummary);
+        this.rememberSummary();
+        const early = earlyLateResults;
+        earlyLateResults = [];
+        for (const late of early) this.addLateResult(late);
         this.view = 'results';
         autoFixNext = this.autoFix && !report.stopped;
         void useHistoryStore().load({ reportError: false });
@@ -229,6 +244,34 @@ export const useCareStore = defineStore('care', {
       }
       if (autoFixNext) await this.fix(true);
     },
+    rememberSummary() {
+      this.lastSummary = {
+        atMs: Date.now(),
+        issues: this.totalIssues,
+        bytes: this.totalBytes,
+        categories: this.scans.length,
+      };
+      writeJson(LAST_KEY, this.lastSummary);
+    },
+    /** Put the result of a check that took longer than the scan into the results. */
+    addLateResult(late: CareLateResult) {
+      const report = this.report;
+      if (!report || report.scanId !== late.scanId) {
+        if (this.view === 'scanning') earlyLateResults.push(late);
+        return;
+      }
+      this.report = {
+        ...report,
+        elapsedMs: late.elapsedMs,
+        categories: report.categories.map((c) => (c.category === late.result.category ? late.result : c)),
+      };
+      this.selection = {
+        ...this.selection,
+        ...selectionFor([late.result], report.isAdmin, this.selectionMode),
+      };
+      this.rememberSummary();
+      if (!this.pendingChecks) void useHistoryStore().load({ reportError: false });
+    },
     setItemSelected(item: CareItem, selected: boolean) {
       this.selection = { ...this.selection, [careItemKey(item)]: selected };
       this.selectionMode = 'manual';
@@ -236,7 +279,7 @@ export const useCareStore = defineStore('care', {
     /** Smart / all / none presets; 'manual' only reflects hand-picked changes. */
     applySelectionMode(mode: CareSelectionMode) {
       if (mode === 'manual' || !this.report) return;
-      this.selection = selectionFor(this.report, mode);
+      this.selection = selectionFor(this.report.categories, this.report.isAdmin, mode);
       this.selectionMode = mode;
     },
     setCategorySelected(category: CareCategoryId, selected: boolean) {
