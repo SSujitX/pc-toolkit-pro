@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { Check, TriangleAlert } from '@lucide/vue';
 import type { CareCategoryId, CareFixResult, CareItem } from '@/lib/models/care';
 import { formatBytes } from '@/lib/utils/format';
 import { useCareStore } from '@/stores/care-store';
-import PtCareRing from './pt-care-ring.vue';
-import { categoryName, formatElapsed, itemTitle, reasonText, type RingTone } from './care-ui';
+import PtDial from '@/components/custom/pt-dial.vue';
+import type { DialTone } from '@/lib/utils/dial';
+import { categoryName, formatElapsed, itemTitle, reasonText } from './care-ui';
 
 const { t, te } = useI18n();
 const store = useCareStore();
@@ -31,10 +33,10 @@ const leftovers = computed(() => {
 });
 
 /** One segment per category that was fixed: blue when everything worked, amber when not. */
-const segments = computed<RingTone[]>(() => {
-  const worst = new Map<CareCategoryId, RingTone>();
+const segments = computed<DialTone[]>(() => {
+  const worst = new Map<CareCategoryId, DialTone>();
   for (const result of report.value?.results ?? []) {
-    const tone: RingTone = result.status === 'fixed' ? 'done' : 'found';
+    const tone: DialTone = result.status === 'fixed' ? 'done' : 'found';
     if (tone === 'found' || !worst.has(result.category)) worst.set(result.category, tone);
   }
   return worst.size ? [...worst.values()] : ['skipped'];
@@ -60,26 +62,28 @@ const problems = computed(() => {
 
 <template>
   <div v-if="report" class="care-summary">
-    <section class="head">
-      <PtCareRing :segments="segments" :size="84" :thickness="9" />
-      <div>
-        <h2>{{ headline }}</h2>
-        <p>
-          {{ t('care.engine.summary.elapsed', { time: formatElapsed(report.elapsedMs) }) }}
-          <template v-if="leftovers"> {{ leftovers }}.</template>
-        </p>
-        <p v-if="report.undoable > 0">
-          <template v-if="!store.undoOutcome">
-            {{ t('care.engine.summary.undoHint', { count: report.undoable }, report.undoable) }}
-            <button type="button" class="pt-link" @click="store.undoLastFix()">
-              {{ t('care.engine.summary.undoNow') }}
-            </button>
-          </template>
-          <template v-else>
-            {{ t('care.engine.summary.undoDone', { restored: store.undoOutcome.restored, skipped: store.undoOutcome.skipped }) }}
-          </template>
-        </p>
-      </div>
+    <section class="pt-stage">
+      <PtDial :segments="segments" :size="148" :thickness="11">
+        <!-- A tick only when everything worked. -->
+        <TriangleAlert v-if="report.stopped || leftovers" class="look" :size="48" :stroke-width="1.6" aria-hidden="true" />
+        <Check v-else class="tick" :size="52" :stroke-width="1.8" aria-hidden="true" />
+      </PtDial>
+      <h2>{{ headline }}</h2>
+      <p>
+        {{ t('care.engine.summary.elapsed', { time: formatElapsed(report.elapsedMs) }) }}
+        <template v-if="leftovers"> {{ leftovers }}.</template>
+      </p>
+      <p v-if="report.undoable > 0">
+        <template v-if="!store.undoOutcome">
+          {{ t('care.engine.summary.undoHint', { count: report.undoable }, report.undoable) }}
+          <button type="button" class="pt-link" @click="store.undoLastFix()">
+            {{ t('care.engine.summary.undoNow') }}
+          </button>
+        </template>
+        <template v-else>
+          {{ t('care.engine.summary.undoDone', { restored: store.undoOutcome.restored, skipped: store.undoOutcome.skipped }) }}
+        </template>
+      </p>
     </section>
 
     <div v-if="store.afterActionCountdown !== null" class="pt-notice" data-tone="warning" role="alert">
@@ -126,23 +130,19 @@ const problems = computed(() => {
   min-height: 0;
   flex-direction: column;
   gap: 14px;
-  padding-bottom: 14px;
+  padding-bottom: 20px;
 }
-.head {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 18px;
+.pt-stage {
+  padding-bottom: 12px;
 }
-.head h2 {
-  margin: 0;
-  font-size: 1.5rem;
-  line-height: 1.2;
+.pt-stage h2 {
+  font-size: var(--text-heading);
 }
-.head p {
-  margin: 3px 0 0;
-  color: var(--muted-foreground);
-  font-size: 0.8125rem;
+.tick {
+  color: var(--primary-ink);
+}
+.look {
+  color: var(--reclaim-ink);
 }
 .grow {
   flex: 1;
@@ -157,7 +157,7 @@ const problems = computed(() => {
 }
 .problems h3 {
   margin: 0 0 4px;
-  font-size: 0.875rem;
+  font-size: var(--text-body);
 }
 .problems ul {
   margin: 0;
@@ -170,7 +170,7 @@ const problems = computed(() => {
   justify-content: space-between;
   gap: 16px;
   padding: 3px 0;
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
 }
 .problems span {
   min-width: 0;
@@ -179,10 +179,10 @@ const problems = computed(() => {
 .problems small {
   flex: none;
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--text-small);
 }
 .problems small[data-status='failed'] {
-  color: var(--destructive);
+  color: var(--destructive-ink);
 }
 .pt-action-bar {
   margin-top: auto;
