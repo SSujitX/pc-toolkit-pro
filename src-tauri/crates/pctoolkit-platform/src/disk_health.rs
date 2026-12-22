@@ -3,8 +3,7 @@
 //!
 //! Facts are read-only and work without administrator rights where Windows allows it:
 //! free space and file system (`GetDiskFreeSpaceExW` / `GetVolumeInformationW`), Storage WMI
-//! (`Get-PhysicalDisk` / `Get-Disk` health, media and bus type, via one hidden PowerShell call,
-//! cached briefly), seek penalty (`IOCTL_STORAGE_QUERY_PROPERTY`, fallback media detection),
+//! (`MSFT_PhysicalDisk` / `MSFT_Disk` health, media and bus type, cached briefly), seek penalty (`IOCTL_STORAGE_QUERY_PROPERTY`, fallback media detection),
 //! TRIM (`DisableDeleteNotification`), Optimize Drives' last run (`Dfrg\Statistics`), and the
 //! `ScheduledDefrag` task state. The volume dirty bit (`FSCTL_IS_VOLUME_DIRTY`) needs a volume
 //! handle that Windows only grants to administrators; a denial is reported as `AccessDenied`,
@@ -19,7 +18,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::winget::{run_hidden, RunFailure};
 
@@ -73,6 +72,11 @@ pub fn volume_dirty_state(letter: char) -> VolumeDirtyState {
 /// devices, `None` when the device does not answer.
 pub fn volume_incurs_seek_penalty(letter: char) -> Option<bool> {
     imp::seek_penalty(letter)
+}
+
+/// Number of the physical disk that holds `letter:`; `None` for volumes that span several.
+pub(crate) fn volume_disk_number(letter: char) -> Option<u32> {
+    imp::disk_number(letter)
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -154,28 +158,8 @@ fn failure_status(failure: RunFailure) -> DiskToolStatus {
     }
 }
 
-const STORAGE_FACTS_SCRIPT: &str = r#"
-$ErrorActionPreference = 'SilentlyContinue'
-[Console]::OutputEncoding = [Text.Encoding]::UTF8
-$pd = @{}
-foreach ($p in @(Get-PhysicalDisk)) { $pd[[string]$p.DeviceId] = $p }
-$out = foreach ($part in @(Get-Partition | Where-Object { [string]$_.DriveLetter -match '^[A-Za-z]$' })) {
-  $d = Get-Disk -Number $part.DiskNumber
-  $p = $pd[[string]$part.DiskNumber]
-  [pscustomobject]@{
-    letter = [string]$part.DriveLetter
-    disk = [int]$part.DiskNumber
-    media = [string]$p.MediaType
-    bus = [string]$d.BusType
-    diskHealth = [string]$d.HealthStatus
-    physicalHealth = [string]$p.HealthStatus
-    op = @($p.OperationalStatus | ForEach-Object { [string]$_ })
-    name = [string]$d.FriendlyName
-  }
-}
-ConvertTo-Json -Compress -Depth 3 -InputObject @($out)
-"#;
-
+/// Longest wait for Storage WMI before the facts count as unavailable.
+const STORAGE_FACTS_LIMIT: Duration = Duration::from_secs(25);
 const STORAGE_FACTS_TTL: Duration = Duration::from_secs(60);
 
 type StorageFactsCache = Mutex<Option<(Instant, Result<Vec<VolumeDiskFacts>, DiskToolStatus>)>>;
@@ -185,8 +169,8 @@ fn storage_facts_cache() -> &'static StorageFactsCache {
     CACHE.get_or_init(|| Mutex::new(None))
 }
 
-/// Storage WMI facts per drive letter. One hidden PowerShell call (non-admin), cached for a
-/// minute so parallel Care categories share it.
+/// Storage WMI facts per drive letter (no administrator rights needed), cached for a minute so
+/// parallel Care categories share them.
 pub fn volume_disk_facts(should_cancel: &dyn Fn() -> bool) -> Result<Vec<VolumeDiskFacts>, DiskToolStatus> {
     let mut guard = storage_facts_cache().lock().unwrap_or_else(|e| e.into_inner());
     if let Some((at, cached)) = guard.as_ref() {
@@ -194,18 +178,7 @@ pub fn volume_disk_facts(should_cancel: &dyn Fn() -> bool) -> Result<Vec<VolumeD
             return cached.clone();
         }
     }
-    let result = run_hidden(
-        &powershell_exe(),
-        &["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", STORAGE_FACTS_SCRIPT],
-        Duration::from_secs(25),
-        should_cancel,
-        None,
-    );
-    let facts = match result {
-        Ok(out) if out.exit_code == Some(0) => parse_storage_facts(&out.stdout).ok_or(DiskToolStatus::InvalidOutput),
-        Ok(_) => Err(DiskToolStatus::Failed),
-        Err(failure) => Err(failure_status(failure)),
-    };
+    let facts = query_storage_facts(should_cancel);
     // A cancelled run is not cached; the next scan retries.
     if facts != Err(DiskToolStatus::Cancelled) {
         *guard = Some((Instant::now(), facts.clone()));
@@ -213,61 +186,110 @@ pub fn volume_disk_facts(should_cancel: &dyn Fn() -> bool) -> Result<Vec<VolumeD
     facts
 }
 
-#[derive(Deserialize)]
-struct RawStorageFacts {
-    letter: String,
-    disk: u32,
-    #[serde(default)]
-    media: String,
-    #[serde(default)]
-    bus: String,
-    #[serde(default, rename = "diskHealth")]
-    disk_health: String,
-    #[serde(default, rename = "physicalHealth")]
-    physical_health: String,
-    #[serde(default)]
-    op: Vec<String>,
-    #[serde(default)]
-    name: String,
+fn query_storage_facts(should_cancel: &dyn Fn() -> bool) -> Result<Vec<VolumeDiskFacts>, DiskToolStatus> {
+    use crate::wmi::{start, WmiFailure, STORAGE};
+    let deadline = Instant::now() + STORAGE_FACTS_LIMIT;
+    let partitions = start(STORAGE, "MSFT_Partition", &["DriveLetter", "DiskNumber"]);
+    let disks = start(STORAGE, "MSFT_Disk", &["Number", "BusType", "HealthStatus", "FriendlyName"]);
+    let physical =
+        start(STORAGE, "MSFT_PhysicalDisk", &["DeviceId", "MediaType", "HealthStatus", "OperationalStatus"]);
+    let status = |failure: WmiFailure| match failure {
+        WmiFailure::Timeout => DiskToolStatus::Timeout,
+        WmiFailure::Cancelled => DiskToolStatus::Cancelled,
+        WmiFailure::Failed => DiskToolStatus::Failed,
+    };
+    Ok(join_storage_facts(
+        &partitions.wait(deadline, should_cancel).map_err(status)?,
+        &disks.wait(deadline, should_cancel).map_err(status)?,
+        &physical.wait(deadline, should_cancel).map_err(status)?,
+    ))
 }
 
-fn parse_media(text: &str) -> StorageMediaKind {
-    match text.trim().to_ascii_uppercase().as_str() {
-        "SSD" | "4" => StorageMediaKind::Ssd,
-        "HDD" | "3" => StorageMediaKind::Hdd,
-        "SCM" | "5" => StorageMediaKind::Scm,
+/// `MSFT_PhysicalDisk.MediaType`.
+fn media_kind(code: Option<i64>) -> StorageMediaKind {
+    match code {
+        Some(3) => StorageMediaKind::Hdd,
+        Some(4) => StorageMediaKind::Ssd,
+        Some(5) => StorageMediaKind::Scm,
         _ => StorageMediaKind::Unspecified,
     }
 }
 
-fn parse_health(text: &str) -> StorageHealth {
-    match text.trim().to_ascii_lowercase().as_str() {
-        "healthy" | "0" => StorageHealth::Healthy,
-        "warning" | "1" => StorageHealth::Warning,
-        "unhealthy" | "2" => StorageHealth::Unhealthy,
+/// `HealthStatus` of `MSFT_Disk` and `MSFT_PhysicalDisk`.
+fn health_kind(code: Option<i64>) -> StorageHealth {
+    match code {
+        Some(0) => StorageHealth::Healthy,
+        Some(1) => StorageHealth::Warning,
+        Some(2) => StorageHealth::Unhealthy,
         _ => StorageHealth::Unknown,
     }
 }
 
-fn non_empty(text: String) -> Option<String> {
-    let trimmed = text.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_string())
+/// `MSFT_Disk.BusType`, with the names Windows' own Storage module uses.
+fn bus_name(code: Option<i64>) -> Option<&'static str> {
+    const NAMES: [&str; 20] = [
+        "Unknown", "SCSI", "ATAPI", "ATA", "1394", "SSA", "Fibre Channel", "USB", "RAID", "iSCSI", "SAS", "SATA",
+        "SD", "MMC", "Virtual", "File Backed Virtual", "Spaces", "NVMe", "SCM", "UFS",
+    ];
+    code.map(|code| usize::try_from(code).ok().and_then(|i| NAMES.get(i)).copied().unwrap_or("Unknown"))
 }
 
-/// Parse the JSON array printed by [`STORAGE_FACTS_SCRIPT`]. `None` when it is not valid JSON.
-pub(crate) fn parse_storage_facts(stdout: &str) -> Option<Vec<VolumeDiskFacts>> {
-    let text = stdout.trim().trim_start_matches('\u{feff}');
-    if text.is_empty() {
-        return Some(Vec::new());
+/// `MSFT_PhysicalDisk.OperationalStatus`, with the names Windows' own Storage module uses.
+fn operational_name(code: i64) -> &'static str {
+    match code {
+        1 => "Other",
+        2 => "OK",
+        3 => "Degraded",
+        4 => "Stressed",
+        5 => "Predictive Failure",
+        6 => "Error",
+        7 => "Non-Recoverable Error",
+        8 => "Starting",
+        9 => "Stopping",
+        10 => "Stopped",
+        11 => "In Service",
+        12 => "No Contact",
+        13 => "Lost Communication",
+        14 => "Aborted",
+        15 => "Dormant",
+        16 => "Supporting Entity in Error",
+        17 => "Completed",
+        18 => "Power Mode",
+        19 => "Relocating",
+        53252 => "Failed Media",
+        53253 => "Split",
+        53254 => "Stale Metadata",
+        53255 => "IO Error",
+        53256 => "Unrecognized Metadata",
+        53269 => "Removing From Pool",
+        53270 => "In Maintenance Mode",
+        53271 => "Updating Firmware",
+        53272 => "Device Hardware Error",
+        53273 => "Not Usable",
+        53274 => "Transient Error",
+        53276 => "Starting Maintenance Mode",
+        53277 => "Stopping Maintenance Mode",
+        53285 => "Threshold Exceeded",
+        53286 => "Abnormal Latency",
+        _ => "Unknown",
     }
-    let raw: Vec<RawStorageFacts> = serde_json::from_str(text).ok()?;
+}
+
+/// One entry per partition with a drive letter, joined with its disk.
+fn join_storage_facts(
+    partitions: &[crate::wmi::WmiRow],
+    disks: &[crate::wmi::WmiRow],
+    physical: &[crate::wmi::WmiRow],
+) -> Vec<VolumeDiskFacts> {
     let mut out = Vec::new();
-    for r in raw {
-        let Some(letter) = r.letter.trim().chars().next().filter(char::is_ascii_alphabetic) else {
-            continue;
-        };
-        let disk_health = parse_health(&r.disk_health);
-        let physical_health = parse_health(&r.physical_health);
+    for partition in partitions {
+        let letter = partition.int("DriveLetter").and_then(|code| char::from_u32(u32::try_from(code).ok()?));
+        let Some(letter) = letter.filter(char::is_ascii_alphabetic) else { continue };
+        let Some(number) = partition.int("DiskNumber") else { continue };
+        let disk = disks.iter().find(|d| d.int("Number") == Some(number));
+        let physical = physical.iter().find(|p| p.int("DeviceId") == Some(number));
+        let disk_health = health_kind(disk.and_then(|d| d.int("HealthStatus")));
+        let physical_health = health_kind(physical.and_then(|p| p.int("HealthStatus")));
         // Prefer a known value; when both are known, report the worse one.
         let health = match (disk_health, physical_health) {
             (StorageHealth::Unknown, other) | (other, StorageHealth::Unknown) => other,
@@ -275,15 +297,17 @@ pub(crate) fn parse_storage_facts(stdout: &str) -> Option<Vec<VolumeDiskFacts>> 
         };
         out.push(VolumeDiskFacts {
             letter: letter.to_ascii_uppercase(),
-            disk_number: r.disk,
-            media: parse_media(&r.media),
-            bus_type: non_empty(r.bus),
+            disk_number: number as u32,
+            media: media_kind(physical.and_then(|p| p.int("MediaType"))),
+            bus_type: bus_name(disk.and_then(|d| d.int("BusType"))).map(str::to_string),
             health,
-            operational_status: r.op.into_iter().filter(|s| !s.trim().is_empty()).collect(),
-            friendly_name: non_empty(r.name),
+            operational_status: physical
+                .map(|p| p.list("OperationalStatus").iter().map(|c| operational_name(*c).to_string()).collect())
+                .unwrap_or_default(),
+            friendly_name: disk.map(|d| d.text("FriendlyName")).filter(|name| !name.is_empty()),
         });
     }
-    Some(out)
+    out
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -411,10 +435,6 @@ pub(crate) fn parse_task_enabled(xml: &str) -> ScheduledOptimizationState {
 
 fn system32(name: &str) -> PathBuf {
     crate::registry::system32_exe(name)
-}
-
-fn powershell_exe() -> PathBuf {
-    crate::registry::powershell_exe()
 }
 
 fn drive_arg(letter: char) -> Option<String> {
@@ -569,6 +589,7 @@ mod imp {
     const FSCTL_IS_VOLUME_DIRTY: u32 = 0x0009_0078;
     const VOLUME_IS_DIRTY: u32 = 0x0000_0001;
     const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x002D_1400;
+    const IOCTL_STORAGE_GET_DEVICE_NUMBER: u32 = 0x002D_1080;
     const STORAGE_DEVICE_SEEK_PENALTY_PROPERTY: u32 = 7;
     const PROPERTY_STANDARD_QUERY: u32 = 0;
     const GENERIC_READ: u32 = 0x8000_0000;
@@ -723,6 +744,35 @@ mod imp {
         (returned >= 9 && out.size >= 9).then_some(out.incurs_seek_penalty != 0)
     }
 
+    #[repr(C)]
+    #[derive(Default)]
+    struct StorageDeviceNumber {
+        device_type: u32,
+        device_number: u32,
+        partition_number: u32,
+    }
+
+    pub(super) fn disk_number(letter: char) -> Option<u32> {
+        let handle = open_volume(letter, 0).ok()?;
+        let mut out = StorageDeviceNumber::default();
+        let size = std::mem::size_of::<StorageDeviceNumber>() as u32;
+        let mut returned = 0u32;
+        unsafe {
+            DeviceIoControl(
+                handle.0,
+                IOCTL_STORAGE_GET_DEVICE_NUMBER,
+                None,
+                0,
+                Some(&mut out as *mut _ as *mut _),
+                size,
+                Some(&mut returned),
+                None,
+            )
+        }
+        .ok()?;
+        (returned >= size).then_some(out.device_number)
+    }
+
     pub(super) fn read_hklm_binary(subkey: &str, name: &str) -> Option<Vec<u8>> {
         let mut key = HKEY::default();
         let sub = HSTRING::from(subkey);
@@ -762,6 +812,9 @@ mod imp {
     pub(super) fn seek_penalty(_letter: char) -> Option<bool> {
         None
     }
+    pub(super) fn disk_number(_letter: char) -> Option<u32> {
+        None
+    }
     pub(super) fn read_hklm_binary(_subkey: &str, _name: &str) -> Option<Vec<u8>> {
         None
     }
@@ -772,21 +825,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn storage_facts_json_parses_and_takes_worse_health() {
-        let json = r#"[{"letter":"C","disk":0,"media":"SSD","bus":"NVMe","diskHealth":"Healthy","physicalHealth":"Warning","op":["OK","Predictive Failure"],"name":"Disk A"},
-                       {"letter":"d","disk":1,"media":"HDD","bus":"SATA","diskHealth":"","physicalHealth":"Healthy","op":[],"name":""},
-                       {"letter":"","disk":2,"media":"","bus":"","diskHealth":"","physicalHealth":"","op":[],"name":""}]"#;
-        let facts = parse_storage_facts(json).expect("json");
+    fn storage_facts_join_and_take_the_worse_health() {
+        use crate::wmi::{WmiRow, WmiValue::{Int, List, Text}};
+        let partition = |letter: i64, disk: i64| WmiRow(vec![("DriveLetter", Int(letter)), ("DiskNumber", Int(disk))]);
+        let disk = |number: i64, bus: i64, health: i64, name: &str| {
+            WmiRow(vec![
+                ("Number", Int(number)),
+                ("BusType", Int(bus)),
+                ("HealthStatus", Int(health)),
+                ("FriendlyName", Text(name.into())),
+            ])
+        };
+        let physical = WmiRow(vec![
+            ("DeviceId", Text("0".into())),
+            ("MediaType", Int(4)),
+            ("HealthStatus", Int(1)),
+            ("OperationalStatus", List(vec![2, 5])),
+        ]);
+        // The second row is a partition without a drive letter; disk 1 has no physical disk row.
+        let facts = join_storage_facts(
+            &[partition(i64::from(b'C'), 0), partition(0, 0), partition(i64::from(b'd'), 1)],
+            &[disk(0, 17, 0, "Disk A"), disk(1, 11, 0, "")],
+            &[physical],
+        );
         assert_eq!(facts.len(), 2);
-        assert_eq!(facts[0].media, StorageMediaKind::Ssd);
+        assert_eq!((facts[0].letter, facts[0].media), ('C', StorageMediaKind::Ssd));
         assert_eq!(facts[0].health, StorageHealth::Warning);
         assert_eq!(facts[0].operational_status, vec!["OK", "Predictive Failure"]);
-        assert_eq!(facts[1].letter, 'D');
-        assert_eq!(facts[1].media, StorageMediaKind::Hdd);
+        assert_eq!(facts[0].bus_type.as_deref(), Some("NVMe"));
+        assert_eq!((facts[1].letter, facts[1].media), ('D', StorageMediaKind::Unspecified));
         assert_eq!(facts[1].health, StorageHealth::Healthy);
         assert_eq!(facts[1].friendly_name, None);
-        assert_eq!(parse_storage_facts("[]"), Some(Vec::new()));
-        assert_eq!(parse_storage_facts("not json"), None);
+        assert!(facts[1].operational_status.is_empty());
     }
 
     #[test]
