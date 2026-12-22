@@ -64,7 +64,7 @@ const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>();
   opacity: 0.45;
 }
 .pt-switch:focus-visible {
-  outline: 2px solid color-mix(in oklab, var(--primary) 70%, transparent);
+  outline: 2px solid var(--primary-ink);
   outline-offset: 2px;
 }
 @media (prefers-reduced-motion: reduce) {
