@@ -1,6 +1,6 @@
 [package]
 name = "pc-toolkit-pro"
-version = "3.2.5"
+version = "3.2.6"
 description = "PC Toolkit Pro — Windows system manager"
 authors = ["SSujitX"]
 edition = "2021"

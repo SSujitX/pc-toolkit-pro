@@ -4,6 +4,8 @@ What changed for people who use PC Toolkit Pro. The text of a version is shown a
 
 ## Unreleased
 
+## 3.2.6
+
 Scans finish faster without skipping anything, Windows Disk Cleanup runs with one click, and every page has a new layout.
 
 ### New
