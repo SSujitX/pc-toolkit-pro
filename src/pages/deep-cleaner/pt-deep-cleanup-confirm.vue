@@ -290,12 +290,12 @@ function skipForce() {
 }
 .apps h3 {
   margin: 0;
-  font-size: 0.9375rem;
+  font-size: var(--text-section);
 }
 .apps p {
   margin: 2px 0 8px;
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--text-small);
   line-height: 1.5;
 }
 .apps .stuck {
@@ -336,7 +336,7 @@ function skipForce() {
 .plan small {
   display: block;
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--text-small);
   line-height: 1.45;
 }
 .plan small.warn {
