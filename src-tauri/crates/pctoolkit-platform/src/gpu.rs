@@ -1,7 +1,12 @@
 use serde::Serialize;
-use std::process::Command;
+use std::path::Path;
+use std::time::Duration;
 
+use crate::winget::run_hidden;
 use crate::{PlatformError, PlatformResult};
+
+/// The tool hangs when the graphics driver does.
+const TIME_LIMIT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -14,22 +19,22 @@ pub struct GpuSample {
 }
 
 pub fn sample_nvidia() -> PlatformResult<GpuSample> {
-    let mut cmd = Command::new("nvidia-smi");
-    cmd.args([
-        "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu",
-        "--format=csv,noheader,nounits",
-    ]);
-    crate::process::hide_console(&mut cmd);
-    let output = cmd
-        .output()
-        .map_err(|e| PlatformError::OperationFailed(e.to_string()))?;
-
-    if !output.status.success() {
+    let output = run_hidden(
+        Path::new("nvidia-smi"),
+        &[
+            "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu",
+            "--format=csv,noheader,nounits",
+        ],
+        TIME_LIMIT,
+        &|| false,
+        None,
+    )
+    .map_err(|failure| PlatformError::OperationFailed(format!("nvidiaSmi:{failure:?}")))?;
+    if output.exit_code != Some(0) {
         return Err(PlatformError::OperationFailed("nvidia-smi failed".into()));
     }
 
-    let line = String::from_utf8_lossy(&output.stdout);
-    let line = line.lines().next().unwrap_or("").trim();
+    let line = output.stdout.lines().next().unwrap_or("").trim();
     let parts: Vec<&str> = line.split(',').map(|s| s.trim()).collect();
     if parts.len() < 5 {
         return Err(PlatformError::OperationFailed(
