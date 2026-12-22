@@ -29,7 +29,7 @@ use pctoolkit_platform::startup_items::{
     StartupEntryFact, StartupLocation, StartupScope, StartupSource,
 };
 use pctoolkit_platform::{
-    export_registry_key, icon_png_from_file, is_user_admin, recycle_path, split_command_line, PlatformError,
+    export_registry_key, icon_png_from_file, is_user_admin, map_on_threads, recycle_path, split_command_line, PlatformError,
     RegistryRoot, RegistryView,
 };
 use serde::{Deserialize, Serialize};
@@ -367,13 +367,13 @@ fn now_ms() -> i64 {
 }
 
 fn version_facts(path: &Path) -> FileVersionFacts {
-    let mut guard = VERSION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    let cache = guard.get_or_insert_with(HashMap::new);
-    if let Some(found) = cache.get(path) {
-        return found.clone();
+    let cache = || VERSION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(found) = cache().as_ref().and_then(|known| known.get(path).cloned()) {
+        return found;
     }
+    // Read without the lock: several files are read at the same time.
     let facts = if path.exists() { items::file_version_facts(path) } else { FileVersionFacts::default() };
-    cache.insert(path.to_path_buf(), facts.clone());
+    cache().get_or_insert_with(HashMap::new).insert(path.to_path_buf(), facts.clone());
     facts
 }
 
@@ -426,24 +426,27 @@ fn boot_data(force: bool) -> BootData {
     data
 }
 
+/// Every source answers on its own thread; the order of the entries stays the same.
 fn collect_facts(sources: &[StartupSource]) -> Vec<StartupEntryFact> {
-    let mut facts = Vec::new();
-    if sources.iter().any(|s| matches!(s, StartupSource::Run | StartupSource::RunOnce)) {
-        facts.extend(items::list_run_entries());
-    }
-    if sources.contains(&StartupSource::StartupFolder) {
-        facts.extend(items::list_startup_folder_entries());
-    }
-    if sources.contains(&StartupSource::ScheduledTask) {
-        facts.extend(items::list_task_entries());
-    }
-    if sources.contains(&StartupSource::Service) {
-        facts.extend(items::list_service_entries());
-    }
-    if sources.contains(&StartupSource::PackagedApp) {
-        facts.extend(items::list_packaged_entries());
-    }
-    facts
+    type List = fn() -> Vec<StartupEntryFact>;
+    let lists: [(&[StartupSource], List); 5] = [
+        (&[StartupSource::Run, StartupSource::RunOnce], items::list_run_entries),
+        (&[StartupSource::StartupFolder], items::list_startup_folder_entries),
+        (&[StartupSource::ScheduledTask], items::list_task_entries),
+        (&[StartupSource::Service], items::list_service_entries),
+        (&[StartupSource::PackagedApp], items::list_packaged_entries),
+    ];
+    std::thread::scope(|scope| {
+        let running: Vec<_> = lists
+            .into_iter()
+            .filter(|(covers, _)| covers.iter().any(|source| sources.contains(source)))
+            .map(|(_, list)| scope.spawn(list))
+            .collect();
+        running
+            .into_iter()
+            .flat_map(|list| list.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+            .collect()
+    })
 }
 
 const ALL_SOURCES: [StartupSource; 6] = [
@@ -459,28 +462,38 @@ const ALL_SOURCES: [StartupSource; 6] = [
 fn build_records(facts: Vec<StartupEntryFact>, undo: &UndoFile, boot: &BootData) -> Vec<Record> {
     let delayed_tasks: HashSet<String> = undo.delayed.values().map(|d| d.task_path.to_ascii_lowercase()).collect();
     let delayed_prefix = format!("\\{}", DELAYED_TASK_FOLDER.to_ascii_lowercase());
-    let mut out = Vec::new();
-    for mut fact in facts {
-        if fact.source == StartupSource::ScheduledTask {
+    let listed = |fact: &StartupEntryFact| match fact.source {
+        StartupSource::ScheduledTask => {
             let lower = fact.entry_name.to_ascii_lowercase();
             // Our own delayed-start tasks are shown as the "Delayed" state of their entry.
-            if delayed_tasks.contains(&lower) || lower.starts_with(&delayed_prefix) {
-                continue;
-            }
+            !delayed_tasks.contains(&lower) && !lower.starts_with(&delayed_prefix)
         }
-        if fact.source == StartupSource::Service {
-            let tracked = undo.services.contains_key(&fact.entry_name);
-            let auto = matches!(
-                fact.service_start,
-                Some(ServiceStartKind::Automatic | ServiceStartKind::AutomaticDelayed)
-            );
-            if !auto && !tracked {
-                continue;
-            }
-            fact.label = items::resolve_indirect_string(&fact.label);
+        StartupSource::Service => {
+            undo.services.contains_key(&fact.entry_name)
+                || matches!(
+                    fact.service_start,
+                    Some(ServiceStartKind::Automatic | ServiceStartKind::AutomaticDelayed)
+                )
+        }
+        _ => true,
+    };
+    let facts: Vec<StartupEntryFact> = facts.into_iter().filter(listed).collect();
+    // Everything that has to be read from the program files, several files at a time.
+    let from_files = map_on_threads(&facts, || (), |_, fact| {
+        let target = fact.target.as_deref();
+        let service_name =
+            (fact.source == StartupSource::Service).then(|| items::resolve_indirect_string(&fact.label));
+        // Packages are installed and repaired by Windows; a missing package file is never offered
+        // as a "broken entry" to delete.
+        let broken = fact.package.is_none() && target.is_some_and(|t| is_broken_target(t, &|p| p.exists()));
+        (target.map(version_facts).unwrap_or_default(), service_name, broken)
+    });
+    let mut out = Vec::new();
+    for (mut fact, (version, service_name, broken)) in facts.into_iter().zip(from_files) {
+        if let Some(name) = service_name {
+            fact.label = name;
         }
         let id = item_id(&fact);
-        let version = fact.target.as_deref().map(version_facts).unwrap_or_default();
         let package = fact.package.as_ref();
         let publisher = package
             .map(|p| p.publisher.trim())
@@ -491,9 +504,6 @@ fn build_records(facts: Vec<StartupEntryFact>, undo: &UndoFile, boot: &BootData)
             || package.is_some_and(|p| p.is_system)
             || is_microsoft_company(publisher.as_deref())
             || is_microsoft_company(version.company.as_deref());
-        // Packages are installed and repaired by Windows; a missing package file is never offered
-        // as a "broken entry" to delete.
-        let broken = package.is_none() && fact.target.as_deref().is_some_and(|t| is_broken_target(t, &|p| p.exists()));
         let policy_locked = package.is_some_and(|p| p.state.is_policy_locked());
         let delayed = undo.delayed.get(&id);
         let state = match fact.source {
@@ -583,9 +593,13 @@ fn visible(item: &StartupItem, include_microsoft: bool) -> bool {
 /// Full read-only inventory (also used by the Care category). Updates the known-items snapshot
 /// and the id cache used by actions and icons.
 fn refresh_all(force_boot: bool) -> Vec<StartupItem> {
-    let boot = boot_data(force_boot);
     let undo = load_undo();
-    let mut records = build_records(collect_facts(&ALL_SOURCES), &undo, &boot);
+    let (boot, facts) = std::thread::scope(|scope| {
+        let boot = scope.spawn(|| boot_data(force_boot));
+        let facts = collect_facts(&ALL_SOURCES);
+        (boot.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)), facts)
+    });
+    let mut records = build_records(facts, &undo, &boot);
     let ids: Vec<String> = records.iter().map(|r| r.item.id.clone()).collect();
     let (snapshot, fresh) = merge_known(read_json::<KnownSnapshot>(KNOWN_FILE), &ids, now_ms());
     let _ = write_json(KNOWN_FILE, &snapshot);
