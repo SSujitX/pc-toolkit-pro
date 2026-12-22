@@ -87,7 +87,7 @@ function reasonLabel(item: DeepCleanupRuleExecResult): string {
 }
 h2 {
   margin: 0;
-  font-size: 1.0625rem;
+  font-size: var(--text-section);
   line-height: 1.3;
 }
 ul {
