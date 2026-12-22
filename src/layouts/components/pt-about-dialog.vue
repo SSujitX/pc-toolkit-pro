@@ -272,17 +272,17 @@ async function onSkipVersion() {
 }
 .brand h2 {
   margin: 0;
-  font-size: 1.375rem;
+  font-size: var(--text-heading);
   line-height: 1.2;
 }
 .brand p {
   margin: 2px 0 0;
   color: var(--muted-foreground);
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
 }
 h3 {
   margin: 0 0 4px;
-  font-size: 0.9375rem;
+  font-size: var(--text-section);
 }
 .release-notes {
   max-height: 240px;
@@ -314,7 +314,7 @@ h3 {
   margin: 4px 0 0;
 }
 .links .pt-link {
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
 }
 .status {
   display: flex;
