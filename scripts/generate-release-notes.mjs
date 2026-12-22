@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * Categorize conventional commits between two refs for GitHub Release notes.
+ * GitHub Release notes: the short text for this version from CHANGELOG.md, the downloads, and all
+ * commits since the previous release folded below.
  *
  *   node ./scripts/generate-release-notes.mjs \
  *     --previous-tag v3.0.0 \
@@ -8,8 +9,12 @@
  *     --bump patch \
  *     --from-version 3.0.0 \
  *     --version 3.0.1
+ *
+ * With `--stamp-changelog --version 3.0.1` it only gives the "Unreleased" text in CHANGELOG.md
+ * that version number.
  */
-import { execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -17,6 +22,7 @@ const TYPE_ORDER = [
   "feat",
   "fix",
   "perf",
+  "style",
   "refactor",
   "docs",
   "test",
@@ -31,6 +37,7 @@ const TYPE_HEADINGS = {
   feat: "Features",
   fix: "Fixes",
   perf: "Performance",
+  style: "Design",
   refactor: "Refactors",
   docs: "Docs",
   test: "Tests",
@@ -40,6 +47,9 @@ const TYPE_HEADINGS = {
   revert: "Reverts",
   other: "Other",
 };
+
+const CHANGELOG = path.resolve(import.meta.dirname, "..", "CHANGELOG.md");
+const UNRELEASED = "Unreleased";
 
 const SUBJECT_RE =
   /^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([^)]+\))?(!)?:\s+/i;
@@ -58,42 +68,87 @@ export function classifySubject(subject) {
   if (!match) {
     return { type: "other", breaking: false, subject: text };
   }
-  const type = match[1].toLowerCase() === "style" ? "other" : match[1].toLowerCase();
   return {
-    type: TYPE_HEADINGS[type] ? type : "other",
+    type: match[1].toLowerCase(),
     breaking: match[3] === "!",
     subject: text,
   };
 }
 
-export function renderReleaseNotes({
-  version,
-  tag,
-  bump,
-  fromVersion,
-  previousTag,
-  repo,
-  commits,
-}) {
+/** "feat(care): show results" → "**feat(care):** show results" */
+export function boldPrefix(subject) {
+  const prefix = SUBJECT_RE.exec(subject)?.[0];
+  return prefix ? `**${prefix.trim()}** ${subject.slice(prefix.length)}` : subject;
+}
+
+/** The text below `## <name>`, up to the next `## ` heading. */
+function sectionText(changelog, name) {
+  const lines = String(changelog ?? "").split(/\r?\n/);
+  const start = lines.findIndex((line) => line.trim() === `## ${name}`);
+  if (start === -1) return "";
+  const end = lines.findIndex((line, index) => index > start && line.startsWith("## "));
+  return lines.slice(start + 1, end === -1 ? undefined : end).join("\n").trim();
+}
+
+/** What people should know about this version; empty when nobody wrote it down. */
+export function changelogText(changelog, version) {
+  return sectionText(changelog, version) || sectionText(changelog, UNRELEASED);
+}
+
+/** Turns the "Unreleased" text into the text of `version` and leaves an empty "Unreleased". */
+export function stampChangelog(changelog, version) {
+  if (sectionText(changelog, version) || !sectionText(changelog, UNRELEASED)) return changelog;
+  const heading = new RegExp(`^## ${UNRELEASED}[ \\t]*$`, "m");
+  return changelog.replace(heading, `## ${UNRELEASED}\n\n## ${version}`);
+}
+
+/** GitHub stores release files with dots in place of spaces. */
+function downloadLines({ version, tag, repo }) {
+  const link = (label, file) =>
+    repo
+      ? `**[${label}](https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}/${file.replaceAll(" ", ".")})**`
+      : `**${label}** (\`${file}\`)`;
+  return [
+    "### Download",
+    "",
+    `- ${link("Setup", `PC Toolkit Pro v${version} Setup.exe`)}: installs for your account, no administrator rights needed`,
+    `- ${link("Portable", `PC Toolkit Pro v${version}.exe`)}: one file that runs without installing`,
+    "",
+  ];
+}
+
+/** The page already shows the product and version as its title, so the notes start with the text. */
+export function renderReleaseNotes({ version, tag, bump, fromVersion, previousTag, repo, commits, summary }) {
   const grouped = new Map(TYPE_ORDER.map((type) => [type, []]));
   const breaking = [];
 
   for (const commit of commits) {
     const classified = classifySubject(commit.subject);
-    const line = `- ${classified.subject} (${formatCommitHash(commit.hash, repo)})`;
+    const line = `- ${boldPrefix(classified.subject)} (${formatCommitHash(commit.hash, repo)})`;
     grouped.get(classified.type)?.push(line);
     if (classified.breaking) breaking.push(line);
   }
 
-  const lines = [`## PC Toolkit Pro v${version}`, ""];
-  if (bump && fromVersion && fromVersion !== version) {
+  const lines = [];
+  if (summary) {
+    lines.push(summary, "");
+  } else if (bump && fromVersion && fromVersion !== version) {
     lines.push(`${bump} release (\`${fromVersion}\` → \`${version}\`).`, "");
-  } else if (bump === "current") {
-    lines.push(`Release of current VERSION \`${version}\`.`, "");
+  } else {
+    lines.push(`Release of version \`${version}\`.`, "");
   }
 
   if (breaking.length) {
     lines.push("### Breaking changes", "", ...breaking, "");
+  }
+
+  lines.push(...downloadLines({ version, tag, repo }));
+
+  const total = commits.length;
+  if (total) {
+    lines.push("<details>", `<summary><b>All ${total} ${total === 1 ? "commit" : "commits"}</b></summary>`, "");
+  } else {
+    lines.push("_No commits in this range._", "");
   }
 
   for (const type of TYPE_ORDER) {
@@ -102,10 +157,7 @@ export function renderReleaseNotes({
     lines.push(`### ${TYPE_HEADINGS[type]}`, "", ...items, "");
   }
 
-  const total = commits.length;
-  if (!total) {
-    lines.push("_No commits in this range._", "");
-  }
+  if (total) lines.push("</details>", "");
 
   if (repo) {
     const compare = previousTag
@@ -113,14 +165,6 @@ export function renderReleaseNotes({
       : `https://github.com/${repo}/releases/tag/${encodeURIComponent(tag)}`;
     lines.push(`**Full changelog:** ${compare}`, "");
   }
-
-  lines.push(
-    "### Downloads",
-    "",
-    `- Setup (current user, no admin): \`PC Toolkit Pro v${version} Setup.exe\``,
-    `- Portable: \`PC Toolkit Pro v${version}.exe\``,
-    ""
-  );
 
   return lines.join("\n");
 }
@@ -148,16 +192,24 @@ function arg(name) {
   return value;
 }
 
-function gitLog(previousTag) {
-  const range = previousTag ? `${previousTag}..HEAD` : "HEAD";
-  return execSync(`git log --no-merges --format=%h%x09%s ${range}`, {
-    encoding: "utf8",
-  });
+function git(...args) {
+  return execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+}
+
+/** Up to the tag when it exists, so the notes of an older release can be written again. */
+function gitLog(previousTag, tag) {
+  let end = "HEAD";
+  try {
+    end = git("rev-parse", "--verify", `refs/tags/${tag}^{commit}`);
+  } catch {
+    // Not tagged yet.
+  }
+  return git("log", "--no-merges", "--format=%h%x09%s", previousTag ? `${previousTag}..${end}` : end);
 }
 
 function previousTagFallback() {
   try {
-    return execSync("git describe --tags --abbrev=0", { encoding: "utf8" }).trim();
+    return git("describe", "--tags", "--abbrev=0");
   } catch {
     return "";
   }
@@ -177,7 +229,17 @@ function main() {
     throw new Error("Missing --version");
   }
 
-  const commits = parseGitLog(gitLog(previousTag));
+  const changelog = readFileSync(CHANGELOG, "utf8");
+  if (process.argv.includes("--stamp-changelog")) {
+    writeFileSync(CHANGELOG, stampChangelog(changelog, version));
+    return;
+  }
+
+  const summary = changelogText(changelog, version);
+  if (!summary) {
+    console.error(`::warning::CHANGELOG.md says nothing about ${version}; the notes only list commits.`);
+  }
+  const commits = parseGitLog(gitLog(previousTag, tag));
   const notes = renderReleaseNotes({
     version,
     tag,
@@ -186,6 +248,7 @@ function main() {
     previousTag,
     repo,
     commits,
+    summary,
   });
   process.stdout.write(notes);
 }
