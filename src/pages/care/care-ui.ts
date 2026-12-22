@@ -1,13 +1,11 @@
 import type { CareCategoryId, CareCategoryProgress, CareItem } from '@/lib/models/care';
+import type { DialTone } from '@/lib/utils/dial';
 
 type Translate = (key: string, params?: Record<string, unknown>, plural?: number) => string;
 type HasKey = (key: string) => boolean;
 
-/** Colour of one ring segment; each segment is one check. */
-export type RingTone = 'off' | 'on' | 'running' | 'done' | 'found' | 'failed' | 'skipped';
-
-/** Blue = finished, amber = something to fix, exactly like the disk map. */
-export function progressTone(row: CareCategoryProgress): RingTone {
+/** One dial segment is one check. Blue = finished, amber = something to fix, exactly like the disk map. */
+export function progressTone(row: CareCategoryProgress): DialTone {
   if (row.status === 'queued') return 'off';
   if (row.status === 'running') return 'running';
   if (row.state === 'issues' || row.state === 'attention') return 'found';
