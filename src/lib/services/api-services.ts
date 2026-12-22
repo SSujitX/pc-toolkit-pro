@@ -47,6 +47,20 @@ export interface CleanupResult {
   filesRemoved: number;
   log: string[];
   memory?: import('@/lib/models/memory-cleaner').MemoryOptimizeResult | null;
+  /** Set when Windows Disk Cleanup ran. */
+  diskCleanup?: DiskCleanupReport | null;
+}
+
+/** Mirrors `pctoolkit_core::disk_cleanup`. */
+export interface DiskCleanupReport {
+  areas: {
+    id: string;
+    status: 'cleaned' | 'filesLeft' | 'needsAdmin' | 'notAvailable' | 'failed';
+    freedBytes: number;
+  }[];
+  freedBytes: number;
+  needsAdminCount: number;
+  filesLeftCount: number;
 }
 
 export interface SystemInformation {
@@ -167,6 +181,16 @@ export class DeepCleanerService {
     } finally {
       unlisten?.();
     }
+  }
+
+  /** Sizes that slow tools (Docker, Conda, Windows Update cleanup) report after a scan. */
+  static watchLateResults(
+    handler: (late: import('@/lib/models/deep-cleaner').DeepCleanupLateResult) => void
+  ): Promise<UnlistenFn> {
+    return listen<import('@/lib/models/deep-cleaner').DeepCleanupLateResult>(
+      'deep-cleanup-late-result',
+      (e) => handler(e.payload)
+    );
   }
 
   static async executeWithProgress(
@@ -469,6 +493,15 @@ export class CareService {
     } finally {
       unlisten?.();
     }
+  }
+
+  /** Results of checks that were still running when their scan returned. */
+  static onLateResult(
+    handler: (late: import('@/lib/models/care').CareLateResult) => void
+  ): Promise<UnlistenFn> {
+    return listen<import('@/lib/models/care').CareLateResult>('care-late-result', (e) =>
+      handler(e.payload)
+    );
   }
 
   static async fixWithProgress(
