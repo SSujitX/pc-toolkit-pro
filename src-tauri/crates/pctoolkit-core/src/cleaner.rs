@@ -4,14 +4,22 @@ use pctoolkit_platform::{
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
+use crate::disk_cleanup::DiskCleanupReport;
 use crate::history::{append_history, history_now_ms, HistoryOutcome, HistoryWrite};
 use crate::shared::{CoreError, CoreResult};
 
 pub(crate) static CANCELLED: AtomicBool = AtomicBool::new(false);
 static BUSY: AtomicBool = AtomicBool::new(false);
+/// Counts scans and cleanups. Background measurements stop when it changes, so nothing keeps
+/// reading what the next operation is deleting.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn operation_generation() -> u64 {
+    GENERATION.load(Ordering::SeqCst)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -58,6 +66,8 @@ pub struct CleanupResult {
     pub files_removed: u64,
     pub log: Vec<String>,
     pub memory: Option<MemoryOptimizeResult>,
+    /// Set when Windows Disk Cleanup ran.
+    pub disk_cleanup: Option<DiskCleanupReport>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -95,6 +105,10 @@ impl Drop for BusyGuard {
     }
 }
 
+pub(crate) fn is_busy() -> bool {
+    BUSY.load(Ordering::SeqCst)
+}
+
 pub(crate) fn acquire_busy() -> CoreResult<BusyGuard> {
     if BUSY
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -102,6 +116,7 @@ pub(crate) fn acquire_busy() -> CoreResult<BusyGuard> {
     {
         return Err(CoreError::OperationBusy);
     }
+    GENERATION.fetch_add(1, Ordering::SeqCst);
     CANCELLED.store(false, Ordering::SeqCst);
     Ok(BusyGuard(()))
 }
@@ -207,6 +222,7 @@ where
         let mut files_removed = 0u64;
         let mut log = Vec::new();
         let mut memory = None;
+        let mut disk_cleanup = None;
         let total = request.categories.len() as u64;
 
         for (index, category) in request.categories.iter().enumerate() {
@@ -233,14 +249,20 @@ where
                     log.push("Recycle bin emptied".into());
                 }
                 CleanerCategory::DiskCleanup => {
-                    // Opens the Windows tool for the system drive; the user picks what to delete
-                    // there. `/sagerun` would clean nothing: its profile must be set up first.
-                    let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string());
-                    std::process::Command::new(pctoolkit_platform::system32_exe("cleanmgr.exe"))
-                        .args(["/d", drive.as_str()])
-                        .spawn()
-                        .map_err(|e| CoreError::OperationFailed(e.to_string()))?;
-                    log.push("Opened Windows Disk Cleanup".into());
+                    let report = crate::disk_cleanup::run(
+                        |current, total, area| {
+                            on_progress(CleanupProgress {
+                                phase: "executing".into(),
+                                current,
+                                total,
+                                message: area.into(),
+                            });
+                        },
+                        check_cancel,
+                    )?;
+                    freed_bytes += report.freed_bytes;
+                    log.extend(report.detail_lines());
+                    disk_cleanup = Some(report);
                 }
                 CleanerCategory::FreeMemory => {
                     let mem = crate::memory::optimize_from_cleaner_category(
@@ -278,6 +300,7 @@ where
             files_removed,
             log,
             memory,
+            disk_cleanup,
         };
         let finished_at_ms = history_now_ms();
         append_history(HistoryWrite {
@@ -286,13 +309,15 @@ where
             summary: cleanup_summary(&request.categories, &result),
             started_at_ms,
             finished_at_ms,
-            outcome: HistoryOutcome::Completed,
+            outcome: cleanup_outcome(&result),
             planned_bytes: None,
-            // Opening the Windows tool frees nothing by itself, so there is no size to report.
-            result_bytes: (!only_opens_disk_cleanup(&request.categories)).then_some(result.freed_bytes),
+            result_bytes: Some(result.freed_bytes),
             selected_item_count: selected_count,
             affected_item_count: result.files_removed as u32,
-            failed_item_count: 0,
+            failed_item_count: result
+                .disk_cleanup
+                .as_ref()
+                .map_or(0, |report| report.needs_admin_count),
             detail_lines: result.log.clone(),
             action: "execute_cleanup".into(),
             detail: Some(format!("freed={}", result.freed_bytes)),
@@ -320,14 +345,19 @@ where
     result
 }
 
-fn only_opens_disk_cleanup(categories: &[CleanerCategory]) -> bool {
-    !categories.is_empty() && categories.iter().all(|c| matches!(c, CleanerCategory::DiskCleanup))
+/// Refused areas make the run "partly done". Files a program is using do not: skipping them is
+/// normal for every cleanup, and the details name them.
+fn cleanup_outcome(result: &CleanupResult) -> HistoryOutcome {
+    match &result.disk_cleanup {
+        Some(report) if report.needs_admin_count > 0 => HistoryOutcome::CompletedWithWarnings,
+        _ => HistoryOutcome::Completed,
+    }
 }
 
 /// One line for Activity History, in the words of what was done.
 fn cleanup_summary(categories: &[CleanerCategory], result: &CleanupResult) -> String {
-    if only_opens_disk_cleanup(categories) {
-        return "Opened Windows Disk Cleanup".into();
+    if result.disk_cleanup.is_some() && categories.len() == 1 {
+        return "Ran Windows Disk Cleanup".into();
     }
     if categories.iter().all(|c| matches!(c, CleanerCategory::FreeMemory)) {
         return "Cleaned memory".into();
@@ -493,3 +523,24 @@ fn dir_tree_size(path: &Path) -> std::io::Result<u64> {
 
 #[allow(dead_code)]
 static _UNUSED: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn result(disk_cleanup: Option<DiskCleanupReport>) -> CleanupResult {
+        CleanupResult { freed_bytes: 0, files_removed: 3, log: Vec::new(), memory: None, disk_cleanup }
+    }
+
+    #[test]
+    fn a_disk_cleanup_run_is_named_and_partly_done_only_without_rights() {
+        let ran = |needs_admin_count, files_left_count| {
+            result(Some(DiskCleanupReport { needs_admin_count, files_left_count, ..Default::default() }))
+        };
+        assert_eq!(cleanup_summary(&[CleanerCategory::DiskCleanup], &ran(0, 0)), "Ran Windows Disk Cleanup");
+        assert_eq!(cleanup_summary(&[CleanerCategory::TempFiles], &result(None)), "Removed 3 items");
+        assert!(matches!(cleanup_outcome(&ran(0, 2)), HistoryOutcome::Completed));
+        assert!(matches!(cleanup_outcome(&ran(4, 0)), HistoryOutcome::CompletedWithWarnings));
+        assert!(matches!(cleanup_outcome(&result(None)), HistoryOutcome::Completed));
+    }
+}
