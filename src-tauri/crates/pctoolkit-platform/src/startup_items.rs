@@ -1332,9 +1332,8 @@ mod imp {
     use super::*;
     use windows::core::{BSTR, HSTRING, PCWSTR};
     use windows::Win32::Foundation::{ERROR_SUCCESS, VARIANT_BOOL, VARIANT_FALSE, VARIANT_TRUE};
-    use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
-    };
+    use crate::com::ComScope;
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
     use windows::Win32::System::Registry::{
         RegCloseKey, RegCreateKeyExW, RegGetValueW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
         HKEY_LOCAL_MACHINE, KEY_SET_VALUE, KEY_WOW64_32KEY, KEY_WOW64_64KEY, REG_BINARY,
@@ -1441,8 +1440,8 @@ mod imp {
 
     /// Runs `f` with a connected Task Scheduler service on an MTA-initialized thread.
     fn with_service<T>(f: impl FnOnce(&ITaskService) -> PlatformResult<T>) -> PlatformResult<T> {
-        let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
-        let result = (|| unsafe {
+        let _com = ComScope::multi_threaded();
+        (|| unsafe {
             let service: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER)
                 .map_err(|e| com_error("taskSchedulerCreate", &e))?;
             let empty = VARIANT::default();
@@ -1450,11 +1449,7 @@ mod imp {
                 .Connect(&empty, &empty, &empty, &empty)
                 .map_err(|e| com_error("taskSchedulerConnect", &e))?;
             f(&service)
-        })();
-        if initialized {
-            unsafe { CoUninitialize() };
-        }
-        result
+        })()
     }
 
     fn split_task_path(path: &str) -> (String, String) {
