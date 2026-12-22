@@ -20,7 +20,7 @@
 
   const memory = { total: 31.9 * GB, used: 17.4 * GB };
   const monitorSnapshot = {
-    cpu: 23, memoryPercent: 54.5, memoryUsed: memory.used, memoryTotal: memory.total,
+    cpu: 23, memoryPercent: 54.4, memoryUsed: memory.used, memoryTotal: memory.total,
     diskPercent: 78.4, diskUsed: 729.7 * GB, diskTotal: 930.8 * GB, uptimeSeconds: 27_132,
     osLabel: 'Windows 11 Pro 24H2', gpuAvailable: true, gpuUtilization: 41,
     gpuMemoryUsed: 3.2 * GB, gpuMemoryTotal: 12 * GB, gpuTemperature: 52,
@@ -165,7 +165,7 @@
   const systemReport = {
     uptime: '0d 7h 32m', cpuName: 'AMD Ryzen 7 7700X 8-Core Processor', cpuCores: 8, cpuThreads: 16, cpuUsage: monitorSnapshot.cpu,
     cpuFrequency: '4500 MHz', cpuCache: 'L3 32 MB', cpuSocket: 'AM5',
-    memoryTotal: memory.total, memoryUsed: memory.used, memoryAvailable: memory.total - memory.used, memoryPercent: 54.5,
+    memoryTotal: memory.total, memoryUsed: memory.used, memoryAvailable: memory.total - memory.used, memoryPercent: 54.4,
     ramName: 'DDR5 Dual Channel', ramType: 'DDR5', ramSpeed: '6000 MT/s', ramSlotsUsed: '2 of 4', memorySlotsTotal: '4', maxMemoryCapacity: '128 GB',
     diskTotal: monitorSnapshot.diskTotal, diskUsed: monitorSnapshot.diskUsed, diskFree: monitorSnapshot.diskTotal - monitorSnapshot.diskUsed,
     diskPercent: monitorSnapshot.diskPercent, diskDevice: 'NVMe SSD (C:)', diskType: 'NVMe SSD', storageDevices: ['NVMe SSD 1 TB', 'SATA SSD 2 TB'],
@@ -195,7 +195,7 @@
     get_memory_cleaner_settings: () => memorySettings,
     set_memory_cleaner_settings: ({ settings }) => settings,
     get_elevation_status: () => ({ elevated: true }),
-    scan_deep_cleanup: () => ({ rules: deepRules, groups: ['system', 'application', 'browser', 'development', 'projects', 'ai'], isAdmin: true }),
+    scan_deep_cleanup: () => ({ scanId: 1, rules: deepRules, groups: ['system', 'application', 'browser', 'development', 'projects', 'ai'], isAdmin: true }),
     list_deep_cleanup_drives_command: () => [{ letter: 'C', label: 'Windows', totalBytes: monitorSnapshot.diskTotal, freeBytes: monitorSnapshot.diskTotal - monitorSnapshot.diskUsed, system: true, selected: true }],
     list_installed_programs: () => ({ programs: [program], isAdmin: true, storeUnavailable: false, removedElsewhere: [] }),
     get_program_icons_command: ({ request }) => request.programIds.map((id) => ({ id, dataUrl: null })),
