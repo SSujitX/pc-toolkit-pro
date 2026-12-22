@@ -89,9 +89,11 @@ function itemDetail(item: LeftoverItem): string | null {
 
 <template>
   <div class="review">
-    <header>
-      <h2>{{ heading }}</h2>
-      <p>{{ forced ? t('uninstaller.leftovers.forcedBody') : t('uninstaller.leftovers.body') }}</p>
+    <header class="pt-result-head">
+      <div>
+        <h2>{{ heading }}</h2>
+        <p>{{ forced ? t('uninstaller.leftovers.forcedBody') : t('uninstaller.leftovers.body') }}</p>
+      </div>
     </header>
 
     <div class="toolbar">
@@ -194,18 +196,8 @@ function itemDetail(item: LeftoverItem): string | null {
   min-height: 0;
   flex: 1;
   flex-direction: column;
-  gap: 10px;
-  padding-bottom: 14px;
-}
-header h2 {
-  margin: 0;
-  font-size: 1.5rem;
-  line-height: 1.2;
-}
-header p {
-  margin: 3px 0 0;
-  color: var(--muted-foreground);
-  font-size: 0.8125rem;
+  gap: 14px;
+  padding-bottom: 20px;
 }
 .toolbar {
   display: flex;
@@ -227,10 +219,10 @@ header p {
   z-index: 1;
   top: 0;
   margin: 0;
-  padding: 9px 14px 7px;
+  padding: 10px 18px 8px;
   border-bottom: 1px solid var(--border);
   background: var(--card);
-  font-size: 0.9375rem;
+  font-size: var(--text-section);
 }
 .list ul {
   margin: 0;
@@ -239,12 +231,12 @@ header p {
 }
 .list label {
   display: flex;
-  min-height: 40px;
+  min-height: 48px;
   align-items: center;
   gap: 12px;
-  padding: 5px 14px;
+  padding: 5px 18px;
   border-bottom: 1px solid color-mix(in oklab, var(--border) 60%, transparent);
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
   cursor: pointer;
 }
 .list label:hover {
@@ -260,13 +252,14 @@ header p {
   flex: 1;
 }
 .copy .pt-path {
-  font-size: 0.75rem;
+  display: block;
+  line-height: 20px;
 }
 .copy small {
   display: block;
   overflow: hidden;
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--text-small);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -283,7 +276,7 @@ header p {
 .picked {
   flex: 1;
   color: var(--muted-foreground);
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
