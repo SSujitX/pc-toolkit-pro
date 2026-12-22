@@ -4,15 +4,13 @@ withDefaults(
     title: string;
     subtitle?: string;
     contentMode?: 'document' | 'workspace';
-    /** Settings-style pages: header actions and rows share one readable column. */
-    narrow?: boolean;
   }>(),
-  { subtitle: undefined, contentMode: 'document', narrow: false }
+  { subtitle: undefined, contentMode: 'document' }
 );
 </script>
 
 <template>
-  <section class="pt-page-shell" :data-mode="contentMode" :data-narrow="narrow || undefined">
+  <section class="pt-page-shell" :data-mode="contentMode">
     <header class="pt-page-header" data-tauri-drag-region>
       <div class="pt-page-heading" data-tauri-drag-region>
         <h1 data-tauri-drag-region>{{ title }}</h1>
@@ -39,7 +37,14 @@ withDefaults(
   min-height: 0;
   flex-direction: column;
   /* Leave room under the full-width titlebar drag strip */
-  padding: var(--layout-titlebar-height) var(--layout-page-padding-inline) 0;
+  padding-top: var(--layout-titlebar-height);
+}
+/* Title, content and footer share one centred column. Padding instead of a max-width, so the
+   scrollbar stays at the window edge. */
+.pt-page-header,
+.pt-page-content,
+.pt-page-footer {
+  padding-inline: max(var(--layout-page-padding-inline), (100% - var(--layout-page-max-width)) / 2);
 }
 .pt-page-header {
   display: grid;
@@ -53,14 +58,14 @@ withDefaults(
 }
 .pt-page-heading h1 {
   margin: 0;
-  font-size: 1.625rem;
+  font-size: var(--text-title);
   line-height: 1.2;
   user-select: none;
 }
 .pt-page-heading p {
   margin: 2px 0 0;
   color: var(--muted-foreground);
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
   font-variant-numeric: tabular-nums;
   user-select: none;
 }
@@ -90,17 +95,14 @@ withDefaults(
   min-height: 0;
   flex: 1;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
   overflow: auto;
-  padding-bottom: 20px;
+  padding-bottom: 28px;
 }
-/* Padding instead of a max-width, so the scrollbar stays at the window edge. */
-.pt-page-shell[data-narrow] > .pt-page-header,
-.pt-page-shell[data-narrow] > .pt-page-content {
-  padding-right: max(0px, 100% - 940px);
-}
+/* The view inside scrolls by itself and brings its own space at the end. */
 .pt-page-content--workspace {
   overflow: hidden;
+  padding-bottom: 0;
 }
 .pt-page-footer {
   display: flex;

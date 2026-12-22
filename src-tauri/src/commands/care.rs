@@ -13,13 +13,18 @@ use crate::commands::error::{run_blocking, CommandError, CommandResult};
 use crate::events;
 
 pub const CARE_PROGRESS: &str = "care-progress";
+/// Result of a check that was still running when its scan returned.
+pub const CARE_LATE_RESULT: &str = "care-late-result";
 
 #[tauri::command]
 pub async fn scan_care(app: AppHandle, categories: Vec<CareCategoryId>) -> CommandResult<CareScanReport> {
     run_blocking("scan_care", move || {
-        core_scan(&categories, |progress| {
-            events::emit(&app, CARE_PROGRESS, progress);
-        })
+        let late_app = app.clone();
+        core_scan(
+            &categories,
+            |progress| events::emit(&app, CARE_PROGRESS, progress),
+            move |result| events::emit(&late_app, CARE_LATE_RESULT, result),
+        )
     })
     .await
 }

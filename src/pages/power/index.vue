@@ -2,10 +2,12 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import type { Component } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { Bed, Lock, LogOut, Moon, Power, RotateCcw } from '@lucide/vue';
+import { Bed, Lock, LogOut, Minus, Moon, Plus, Power, RotateCcw } from '@lucide/vue';
+import PtDial from '@/components/custom/pt-dial.vue';
 import PtPageShell from '@/components/custom/pt-page-shell.vue';
 import PtConfirmDialog from '@/components/custom/pt-confirm-dialog.vue';
 import type { PowerAction } from '@/lib/models/actions';
+import { gaugeSegments } from '@/lib/utils/dial';
 import { usePowerStore } from '@/stores/power-store';
 
 const { t, locale } = useI18n();
@@ -30,6 +32,16 @@ const delaySeconds = computed(() => {
   const value = Math.min(maxAmount.value, Math.max(1, Math.round(Number(amount.value)) || 1));
   return unit.value === 'hours' ? value * 3600 : value * 60;
 });
+
+/** One segment is one minute, or one hour. */
+const chosen = computed(() => {
+  const whole = unit.value === 'hours' ? 24 : 60;
+  return gaugeSegments((Math.min(whole, Number(amount.value) || 0) / whole) * 100, 'on', whole);
+});
+/** Empties while the time runs out; amber, because the PC is about to go off. */
+const remaining = computed(() =>
+  gaugeSegments((store.countdownSeconds / Math.max(1, store.scheduledSeconds)) * 100, 'found', 60)
+);
 
 /* The clock time the PC goes off is what the user plans around, so it is always shown. */
 const nowMs = ref(Date.now());
@@ -115,6 +127,14 @@ function clampAmount() {
   amount.value = Number.isFinite(value) ? Math.min(maxAmount.value, Math.max(1, value)) : 1;
 }
 
+/** Minutes move in fives from one full five to the next, hours one by one. */
+function step(direction: 1 | -1) {
+  const size = unit.value === 'hours' ? 1 : 5;
+  const now = Math.round(Number(amount.value)) || 1;
+  amount.value = direction > 0 ? (Math.floor(now / size) + 1) * size : (Math.ceil(now / size) - 1) * size;
+  clampAmount();
+}
+
 function setUnit(next: 'minutes' | 'hours') {
   unit.value = next;
   clampAmount();
@@ -123,61 +143,81 @@ function setUnit(next: 'minutes' | 'hours') {
 
 <template>
   <PtPageShell :title="t('power.title')">
-    <div class="actions pt-panel">
-      <button
-        v-for="action in actions"
-        :key="action.id"
-        type="button"
-        class="action"
-        :disabled="store.busy"
-        @click="clickAction(action.id, action.needsConfirm)"
-      >
-        <component :is="action.icon" :size="22" :stroke-width="1.6" aria-hidden="true" />
-        {{ t(`power.actions.${action.id}`) }}
-      </button>
-    </div>
-
-    <section class="timer pt-panel" :data-active="store.hasActiveSchedule">
+    <section class="pt-stage timer" :data-active="store.hasActiveSchedule || undefined">
       <template v-if="store.hasActiveSchedule">
-        <div class="countdown" role="timer" :aria-label="t('power.activeTitle', { time: activeTime })">
-          <strong class="pt-figure">{{ formatCountdown(store.countdownSeconds) }}</strong>
-          <span>{{ t('power.activeTitle', { time: activeTime }) }}</span>
+        <PtDial :segments="remaining">
+          <strong class="pt-dial-value" role="timer" :aria-label="t('power.activeTitle', { time: activeTime })">
+            {{ formatCountdown(store.countdownSeconds) }}
+          </strong>
+        </PtDial>
+        <h2>{{ t('power.activeTitle', { time: activeTime }) }}</h2>
+        <div class="pt-stage-actions">
+          <button type="button" class="pt-btn pt-btn-danger pt-btn-large" :disabled="store.busy" @click="store.cancelSchedule()">
+            {{ t('power.cancelSchedule') }}
+          </button>
         </div>
-        <button type="button" class="pt-btn pt-btn-danger" :disabled="store.busy" @click="store.cancelSchedule()">
-          {{ t('power.cancelSchedule') }}
-        </button>
       </template>
 
       <template v-else>
-        <div class="timer-form">
-          <h2 class="pt-section-title">{{ t('power.scheduleTitle') }}</h2>
-          <input
-            v-model.number="amount"
-            class="amount pt-figure"
-            type="number"
-            min="1"
-            :max="maxAmount"
-            :aria-label="t('power.delay')"
-            @change="clampAmount"
-          />
-          <div class="pt-segment" role="group" :aria-label="t('power.unit')">
-            <button
-              v-for="id in ['minutes', 'hours'] as const"
-              :key="id"
-              type="button"
-              :data-active="unit === id"
-              :aria-pressed="unit === id"
-              @click="setUnit(id)"
-            >
-              {{ t(`power.${id}`) }}
+        <!-- A kitchen timer: click the ring or type the number. -->
+        <PtDial :segments="chosen" pickable @pick="amount = $event + 1">
+          <div class="set">
+            <button type="button" class="step" :aria-label="t('power.less')" :disabled="amount <= 1" @click="step(-1)">
+              <Minus :size="18" :stroke-width="2" aria-hidden="true" />
+            </button>
+            <input
+              v-model.number="amount"
+              class="amount pt-dial-value"
+              type="number"
+              min="1"
+              :max="maxAmount"
+              :aria-label="t('power.delay')"
+              @change="clampAmount"
+            />
+            <button type="button" class="step" :aria-label="t('power.more')" :disabled="amount >= maxAmount" @click="step(1)">
+              <Plus :size="18" :stroke-width="2" aria-hidden="true" />
             </button>
           </div>
-          <span class="planned">{{ t('power.plannedAt', { time: plannedTime }) }}</span>
+          <span class="pt-dial-label">{{ t(`power.unitName.${unit}`, Number(amount) || 0) }}</span>
+        </PtDial>
+        <div class="pt-segment unit" role="group" :aria-label="t('power.unit')">
+          <button
+            v-for="id in ['minutes', 'hours'] as const"
+            :key="id"
+            type="button"
+            :data-active="unit === id"
+            :aria-pressed="unit === id"
+            @click="setUnit(id)"
+          >
+            {{ t(`power.${id}`) }}
+          </button>
         </div>
-        <button type="button" class="pt-btn pt-btn-primary" :disabled="store.busy" @click="clickSchedule">
-          {{ t('power.schedule') }}
-        </button>
+        <h2>{{ t('power.plannedAt', { time: plannedTime }) }}</h2>
+        <div class="pt-stage-actions">
+          <button type="button" class="pt-btn pt-btn-primary pt-btn-large" :disabled="store.busy" @click="clickSchedule">
+            {{ t('power.schedule') }}
+          </button>
+        </div>
       </template>
+    </section>
+
+    <section>
+      <header class="pt-section-head">
+        <h2 class="pt-section-title">{{ t('power.nowTitle') }}</h2>
+      </header>
+      <div class="actions pt-panel">
+        <button
+          v-for="action in actions"
+          :key="action.id"
+          type="button"
+          class="action"
+          :disabled="store.busy"
+          @click="clickAction(action.id, action.needsConfirm)"
+        >
+          <component :is="action.icon" :size="24" :stroke-width="1.6" aria-hidden="true" />
+          {{ t(`power.actions.${action.id}`) }}
+        </button>
+      </div>
     </section>
 
     <PtConfirmDialog
@@ -201,7 +241,7 @@ function setUnit(next: 'minutes' | 'hours') {
 }
 .action {
   display: flex;
-  min-height: 104px;
+  min-height: 108px;
   flex-direction: column;
   align-items: center;
   justify-content: center;
@@ -211,7 +251,7 @@ function setUnit(next: 'minutes' | 'hours') {
   background: transparent;
   color: var(--foreground);
   font: inherit;
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
   font-weight: 600;
   cursor: pointer;
 }
@@ -223,10 +263,10 @@ function setUnit(next: 'minutes' | 'hours') {
 }
 .action:hover:not(:disabled) {
   background: color-mix(in oklab, var(--primary) 9%, transparent);
-  color: var(--primary);
+  color: var(--primary-ink);
 }
 .action:hover:not(:disabled) svg {
-  color: var(--primary);
+  color: var(--primary-ink);
 }
 .action:focus-visible {
   outline-offset: -3px;
@@ -236,60 +276,52 @@ function setUnit(next: 'minutes' | 'hours') {
   cursor: default;
 }
 
-.timer {
+.set {
   display: flex;
-  flex: none;
-  flex-wrap: wrap;
-  min-height: 72px;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px 20px;
-  padding: 14px;
-}
-.timer[data-active='true'] {
-  border-color: var(--reclaim);
-}
-.timer-form {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 10px 12px;
-}
-.timer-form .pt-section-title {
-  margin-right: 4px;
+  gap: 2px;
 }
 .amount {
-  width: 76px;
-  height: 34px;
-  padding: 0 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-control);
-  background: var(--card);
+  width: 88px;
+  padding: 0 0 2px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  outline: none;
+  background: transparent;
   color: var(--foreground);
-  font-size: 1.0625rem;
   text-align: center;
+  appearance: textfield;
+}
+.amount:hover {
+  border-bottom-color: var(--border);
 }
 .amount:focus {
-  border-color: var(--primary);
-  outline: none;
+  border-bottom-color: var(--primary-ink);
 }
-.planned {
+.amount::-webkit-inner-spin-button {
+  display: none;
+}
+.step {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
   color: var(--muted-foreground);
-  font-size: 0.8125rem;
+  cursor: pointer;
 }
-.countdown {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 4px 16px;
+.step:hover:not(:disabled) {
+  background: var(--muted);
+  color: var(--foreground);
 }
-.countdown strong {
-  font-size: 2.25rem;
-  line-height: 1;
+.step:disabled {
+  opacity: 0.35;
+  cursor: default;
 }
-.countdown span {
-  color: var(--muted-foreground);
-  font-size: 0.8125rem;
+.unit {
+  margin-top: 16px;
 }
 @media (max-width: 820px) {
   .actions {

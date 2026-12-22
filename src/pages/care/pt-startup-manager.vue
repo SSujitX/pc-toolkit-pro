@@ -141,7 +141,7 @@ const adminPromptOpen = computed({
     />
 
     <template v-else>
-      <header class="head">
+      <header class="pt-result-head">
         <div>
           <h2>{{ bootHeadline }}</h2>
           <p>
@@ -339,25 +339,8 @@ const adminPromptOpen = computed({
   min-height: 0;
   flex: 1;
   flex-direction: column;
-  gap: 10px;
-  padding-bottom: 14px;
-}
-.head {
-  display: flex;
-  flex: none;
-  align-items: end;
-  justify-content: space-between;
-  gap: 20px;
-}
-.head h2 {
-  margin: 0;
-  font-size: 1.5rem;
-  line-height: 1.2;
-}
-.head p {
-  margin: 3px 0 0;
-  color: var(--muted-foreground);
-  font-size: 0.8125rem;
+  gap: 14px;
+  padding-bottom: 20px;
 }
 .toolbar {
   display: flex;
@@ -371,7 +354,7 @@ const adminPromptOpen = computed({
   align-items: center;
   gap: 8px;
   color: var(--muted-foreground);
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
   cursor: pointer;
 }
 .grow {
@@ -390,14 +373,14 @@ const adminPromptOpen = computed({
   grid-template-columns: minmax(0, 1fr) 118px 118px 168px 28px;
   align-items: center;
   gap: 14px;
-  padding: 0 10px 0 14px;
+  padding: 0 10px 0 18px;
 }
 .list-head {
   min-height: 32px;
   flex: none;
   border-bottom: 1px solid var(--border);
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--text-small);
 }
 .list ul {
   min-height: 0;
@@ -408,9 +391,9 @@ const adminPromptOpen = computed({
   list-style: none;
 }
 .row {
-  min-height: 48px;
+  min-height: 56px;
   border-bottom: 1px solid color-mix(in oklab, var(--border) 60%, transparent);
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
 }
 .row:last-child {
   border-bottom: 0;
@@ -455,8 +438,7 @@ const adminPromptOpen = computed({
   border-radius: var(--radius-tag);
   background: var(--muted);
   color: var(--muted-foreground);
-  font-family: var(--font-display);
-  font-size: 0.6875rem;
+  font-size: var(--text-meta);
   font-weight: 600;
 }
 .row.off .icon {
@@ -482,7 +464,7 @@ const adminPromptOpen = computed({
   display: block;
   overflow: hidden;
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--text-small);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -540,7 +522,7 @@ const adminPromptOpen = computed({
   border-radius: var(--radius-tag);
   background: transparent;
   color: inherit;
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
   text-align: left;
   cursor: pointer;
 }
@@ -548,14 +530,14 @@ const adminPromptOpen = computed({
   background: var(--muted);
 }
 .menu button.danger {
-  color: var(--destructive);
+  color: var(--destructive-ink);
 }
 .menu-command {
   margin: 4px 0 0;
   padding: 8px 10px 6px;
   border-top: 1px solid var(--border);
   color: var(--muted-foreground);
-  font-size: 0.6875rem;
+  font-size: var(--text-meta);
   line-height: 1.45;
   overflow-wrap: anywhere;
 }

@@ -22,7 +22,7 @@ export const useCleanerStore = defineStore('cleaner', {
     activePreset: null as CleanerPreset | null,
     progress: null as CleanupProgress | null,
     result: null as CleanupResult | null,
-    /** The action `result` belongs to: opening a Windows tool has no size to report. */
+    /** The action `result` belongs to; each one reports different counts. */
     resultPreset: null as CleanerPreset | null,
     log: [] as string[],
   }),

@@ -108,13 +108,13 @@ const leftoverLine = computed(() => {
 }
 h2 {
   margin: 0;
-  font-size: 1.5rem;
+  font-size: var(--text-heading);
   line-height: 1.2;
 }
 .lead {
   margin: -8px 0 0;
   color: var(--muted-foreground);
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
 }
 ul {
   flex: none;
@@ -129,7 +129,7 @@ li {
   align-items: center;
   gap: 16px;
   padding: 8px 14px;
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
 }
 li strong {
   font-weight: 600;
@@ -137,12 +137,12 @@ li strong {
 li small {
   display: block;
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--text-small);
 }
 li[data-tone='warn'] > span {
   color: var(--reclaim-ink);
 }
 li[data-tone='bad'] > span {
-  color: var(--destructive);
+  color: var(--destructive-ink);
 }
 </style>

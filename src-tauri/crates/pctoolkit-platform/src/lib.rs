@@ -2,11 +2,16 @@
 
 pub mod autostart;
 mod app_icons;
+#[cfg(windows)]
+mod com;
 mod dev_tools;
 mod disk_cleanup;
 mod errors;
+mod fan_out;
 mod file_ops;
+mod folder_reader;
 mod gpu;
+mod hardware_facts;
 /// Keyboard / mouse lock: low-level input hooks on a dedicated thread plus the lock hotkey.
 pub mod input_lock;
 mod installed_apps;
@@ -35,6 +40,7 @@ pub mod disk_health;
 pub mod privacy_traces;
 /// Batch `.lnk` target resolution under one COM apartment (Care invalid-shortcut scan).
 pub mod shortcut_batch;
+mod wmi;
 /// Windows Package Manager (`winget`) upgrade listing and per-package upgrade.
 pub mod winget;
 
@@ -50,6 +56,8 @@ pub use disk_cleanup::{
     VolumeCacheEstimate, VolumeCacheKind, VolumeCachePurge, VolumeCachePurgeStatus, VolumeCacheStatus,
 };
 pub use errors::{PlatformError, PlatformResult};
+pub use fan_out::map_on_threads;
+pub use folder_reader::{FolderEntry, FolderReader};
 pub use file_ops::{
     delete_on_reboot, fixed_drive_roots, long_path_name, recycle_path, resolve_shortcut, user_desktop_dir,
     WOULD_DELETE_PERMANENTLY,
@@ -70,6 +78,7 @@ pub use power::{
     cancel_scheduled_shutdown, execute_power_action, schedule_restart, schedule_shutdown, PowerAction,
 };
 pub use process::{
+    lower_thread_priority,
     close_processes, hide_console, probe_running_processes, ProcessCloseBatchResult,
     ProcessCloseTargetResult, RunningProcessGroup,
 };

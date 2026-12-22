@@ -401,9 +401,26 @@ fn docker_preview_with(exe: &Path, should_cancel: &dyn Fn() -> bool) -> DevToolR
     parse_docker_df(&output.stdout).ok_or(DevToolError::new(DevToolReason::InvalidOutput))
 }
 
+/// Whether the engine behind the `default` context can be there at all. The CLI may take many
+/// seconds to find out that nothing is listening; the named pipe tells at once.
+fn docker_engine_may_run() -> bool {
+    // A configured host can be remote: only the CLI knows.
+    if std::env::var_os("DOCKER_HOST").is_some_and(|host| !host.is_empty()) {
+        return true;
+    }
+    match std::fs::read_dir(r"\\.\pipe\") {
+        Ok(pipes) => pipes.flatten().any(|pipe| pipe.file_name().eq_ignore_ascii_case("docker_engine")),
+        Err(_) => true,
+    }
+}
+
 /// Read-only: reclaimable Docker build cache on the `default` context.
 pub fn docker_build_cache_preview(should_cancel: &dyn Fn() -> bool) -> DevToolResult<DockerBuildCachePreview> {
-    docker_preview_with(&docker_exe()?, should_cancel)
+    let exe = docker_exe()?;
+    if !docker_engine_may_run() {
+        return Err(DevToolError::new(DevToolReason::DaemonUnavailable));
+    }
+    docker_preview_with(&exe, should_cancel)
 }
 
 /// Destructive: `docker builder prune --all --force`, then re-preview to verify.

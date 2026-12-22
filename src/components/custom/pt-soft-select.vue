@@ -144,7 +144,7 @@ onUnmounted(() => {
 .pt-soft-select-trigger {
   display: flex;
   width: 100%;
-  height: 34px;
+  height: 36px;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
@@ -153,7 +153,7 @@ onUnmounted(() => {
   padding: 0 10px;
   background: var(--card);
   color: var(--foreground);
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
   font-weight: 500;
   cursor: pointer;
   transition: border-color 0.12s ease, background-color 0.12s ease;
@@ -205,7 +205,7 @@ onUnmounted(() => {
   padding: 0 8px;
   background: transparent;
   color: var(--foreground);
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
   font-weight: 400;
   text-align: left;
   cursor: pointer;
@@ -215,7 +215,7 @@ onUnmounted(() => {
 }
 .pt-soft-select-option[data-active='true'] {
   background: color-mix(in oklab, var(--primary) 11%, transparent);
-  color: var(--primary);
+  color: var(--primary-ink);
   font-weight: 600;
 }
 .pt-soft-select-option[data-active='true']:hover {

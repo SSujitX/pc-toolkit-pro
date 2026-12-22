@@ -130,28 +130,30 @@ function closeDetails() {
     <div v-else class="log">
       <section v-for="day in days" :key="day.label">
         <h2>{{ day.label }}</h2>
-        <button
-          v-for="record in day.records"
-          :key="record.id"
-          type="button"
-          class="entry"
-          aria-haspopup="dialog"
-          @click="selected = record"
-        >
-          <time class="pt-figure">{{ formatTime(record.startedAtMs) }}</time>
-          <span class="entry-copy">
-            <strong>{{ t(record.titleKey) }}</strong>
-            <small>{{ record.summary }}</small>
-          </span>
-          <span
-            v-if="record.outcome !== 'completed'"
-            class="pt-tag"
-            :data-tone="outcomeTone(record)"
-          >{{ t(`history.outcomes.${record.outcome}`) }}</span>
-          <strong v-if="record.resultBytes" class="freed pt-figure">
-            {{ formatBytes(record.resultBytes) }}
-          </strong>
-        </button>
+        <div class="pt-panel">
+          <button
+            v-for="record in day.records"
+            :key="record.id"
+            type="button"
+            class="entry"
+            aria-haspopup="dialog"
+            @click="selected = record"
+          >
+            <time class="pt-figure">{{ formatTime(record.startedAtMs) }}</time>
+            <span class="entry-copy">
+              <strong>{{ t(record.titleKey) }}</strong>
+              <small>{{ record.summary }}</small>
+            </span>
+            <span
+              v-if="record.outcome !== 'completed'"
+              class="pt-tag"
+              :data-tone="outcomeTone(record)"
+            >{{ t(`history.outcomes.${record.outcome}`) }}</span>
+            <strong v-if="record.resultBytes" class="freed pt-figure">
+              {{ formatBytes(record.resultBytes) }}
+            </strong>
+          </button>
+        </div>
       </section>
     </div>
 
@@ -207,60 +209,69 @@ function closeDetails() {
   padding-bottom: 20px;
 }
 .log section + section {
-  margin-top: 18px;
+  margin-top: 28px;
 }
 .log h2 {
   position: sticky;
   z-index: 1;
   top: 0;
   margin: 0;
-  padding: 4px 0 6px;
-  border-bottom: 1px solid var(--border);
+  padding: 4px 0 10px;
   background: var(--workspace);
-  font-size: 0.9375rem;
+  font-size: var(--text-section);
 }
 .entry {
   display: grid;
   width: 100%;
-  min-height: 48px;
-  grid-template-columns: 74px minmax(0, 1fr) auto auto;
+  min-height: 58px;
+  grid-template-columns: 76px minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 12px;
-  padding: 6px 10px 6px 0;
+  padding: 6px 18px;
   border: 0;
-  border-bottom: 1px solid color-mix(in oklab, var(--border) 60%, transparent);
   background: transparent;
   color: inherit;
   text-align: left;
   cursor: pointer;
+}
+.entry + .entry {
+  border-top: 1px solid color-mix(in oklab, var(--border) 75%, transparent);
+}
+.log .pt-panel {
+  overflow: hidden;
+}
+.entry:focus-visible {
+  outline-offset: -3px;
 }
 .entry:hover {
   background: var(--surface-soft);
 }
 .entry time {
   color: var(--muted-foreground);
-  font-size: 0.9375rem;
+  font-size: var(--text-body);
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
 }
 .entry-copy {
   min-width: 0;
 }
 .entry-copy strong {
   display: block;
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
   font-weight: 600;
 }
 .entry-copy small {
   display: block;
   overflow: hidden;
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--text-small);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .freed {
   min-width: 82px;
   grid-column: 4;
-  font-size: 0.9375rem;
+  font-size: var(--text-body);
   text-align: right;
 }
 .facts {
@@ -268,16 +279,16 @@ function closeDetails() {
   grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
   gap: 10px 20px;
   margin: 0;
-  padding-bottom: 14px;
+  padding-bottom: 20px;
   border-bottom: 1px solid var(--border);
 }
 .facts dt {
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--text-small);
 }
 .facts dd {
   margin: 0;
-  font-size: 1.0625rem;
+  font-size: var(--text-section);
 }
 .lines {
   margin: 0;

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { Check, Copy, Info, RefreshCw } from '@lucide/vue';
+import { Check, Copy, Info } from '@lucide/vue';
 import PtPageShell from '@/components/custom/pt-page-shell.vue';
 import PtOperationWorkspace from '@/components/custom/pt-operation-workspace.vue';
 import { formatBytes } from '@/lib/utils/format';
@@ -195,7 +195,6 @@ onUnmounted(() => {
   <PtPageShell :title="t('information.title')" content-mode="workspace">
     <template #actions>
       <button type="button" class="pt-btn" :disabled="store.loading" @click="store.load()">
-        <RefreshCw :size="14" :stroke-width="2" aria-hidden="true" />
         {{ t('common.refresh') }}
       </button>
       <button type="button" class="pt-btn" :disabled="!store.info || store.loading" @click="store.copy()">
@@ -260,7 +259,7 @@ onUnmounted(() => {
 }
 .lead {
   margin: 0 0 8px;
-  font-size: 0.9375rem;
+  font-size: var(--text-section);
   font-weight: 600;
   line-height: 1.3;
 }
@@ -274,7 +273,7 @@ dl > div {
   display: grid;
   grid-template-columns: 116px minmax(0, 1fr);
   gap: 10px;
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
   line-height: 1.45;
 }
 dt {
@@ -293,7 +292,7 @@ dd {
 }
 .empty code {
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--text-small);
   user-select: text;
 }
 @media (max-width: 1040px) {

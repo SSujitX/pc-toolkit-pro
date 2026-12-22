@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use pctoolkit_platform::shortcut_batch::resolve_shortcuts;
-use pctoolkit_platform::{fixed_drive_roots, recycle_path, resolve_shortcut, user_desktop_dir, PlatformError};
+use pctoolkit_platform::{fixed_drive_roots, map_on_threads, recycle_path, resolve_shortcut, user_desktop_dir, PlatformError};
 
 use crate::care::{
     fix_all, skipped, CareCategory, CareCategoryId, CareCategoryScan, CareContext, CareFixResult, CareFixStatus,
@@ -27,8 +27,6 @@ use crate::care::{
 use crate::shared::CoreResult;
 
 const ID: CareCategoryId = CareCategoryId::Shortcuts;
-/// Upper bound on examined shortcuts so a pathological Start Menu cannot stall the scan.
-const MAX_SHORTCUTS: usize = 5_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ShortcutVerdict {
@@ -204,7 +202,7 @@ fn is_link_like(meta: &fs::Metadata) -> bool {
 }
 
 fn collect_links(dir: &Path, depth: u32, max_depth: u32, out: &mut Vec<PathBuf>, ctx: &CareContext) {
-    if out.len() >= MAX_SHORTCUTS || ctx.should_stop() {
+    if ctx.should_stop() {
         return;
     }
     let Ok(entries) = fs::read_dir(dir) else {
@@ -221,7 +219,6 @@ fn collect_links(dir: &Path, depth: u32, max_depth: u32, out: &mut Vec<PathBuf>,
             }
         } else if meta.is_file()
             && path.extension().map(|e| e.eq_ignore_ascii_case("lnk")).unwrap_or(false)
-            && out.len() < MAX_SHORTCUTS
         {
             out.push(path);
         }
@@ -275,19 +272,25 @@ impl CareCategory for ShortcutsCategory {
         for root in roots() {
             let mut links = Vec::new();
             collect_links(&root.dir, 0, root.max_depth, &mut links, ctx);
-            let advertised: Vec<bool> = links.iter().map(|l| lnk_is_advertised(&read_header(l))).collect();
+            let advertised = map_on_threads(&links, || (), |_, link| lnk_is_advertised(&read_header(link)));
             let to_resolve: Vec<PathBuf> =
                 links.iter().zip(&advertised).filter(|(_, adv)| !**adv).map(|(l, _)| l.clone()).collect();
             if let Some(first) = to_resolve.first() {
                 ctx.current(ID, first.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
             }
             let mut resolved = resolve_shortcuts(&to_resolve, &|| ctx.should_stop()).into_iter();
-            for (link, adv) in links.into_iter().zip(advertised) {
+            let examined: Vec<(PathBuf, bool, Option<PathBuf>)> = links
+                .into_iter()
+                .zip(advertised)
+                .map(|(link, adv)| (link, adv, if adv { None } else { resolved.next().flatten() }))
+                .collect();
+            let verdicts = map_on_threads(&examined, || (), |_, (_, adv, target)| {
+                classify_target(target.as_deref(), *adv, &|l| drives.ready(l), &presence)
+            });
+            for ((link, _, target), verdict) in examined.into_iter().zip(verdicts) {
                 if ctx.should_stop() {
                     return Ok(skipped(ID));
                 }
-                let target = if adv { None } else { resolved.next().flatten() };
-                let verdict = classify_target(target.as_deref(), adv, &|l| drives.ready(l), &presence);
                 if verdict != ShortcutVerdict::Broken {
                     continue;
                 }

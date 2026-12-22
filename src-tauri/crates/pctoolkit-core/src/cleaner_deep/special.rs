@@ -24,13 +24,13 @@ use pctoolkit_platform::{
     conda_clean_execute, conda_clean_preview, docker_build_cache_preview, docker_build_cache_prune,
     empty_recycle_bin, query_recycle_bin, rust_toolchains_list, rust_toolchains_uninstall,
     volume_cache_estimate_cancellable, volume_cache_purge, windows_old_present, DevToolError,
-    DevToolReason, RustToolchainUninstallStatus, VolumeCacheKind, VolumeCachePurgeStatus,
+    DevToolReason, RustToolchainUninstallStatus, VolumeCacheKind, VolumeCachePurge, VolumeCachePurgeStatus,
     VolumeCacheStatus,
 };
 
 use super::projects::cached_project_roots;
 use super::{DeepCleanupExecReason, DeepCleanupExecStatus, DeepCleanupGroup, DeepCleanupScanReason};
-use crate::cleaner::CANCELLED;
+use crate::cleaner::{operation_generation, CANCELLED};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SpecialKind {
@@ -83,6 +83,21 @@ impl SpecialKind {
 /// Read-only inputs for one special measurement / execution.
 pub(crate) struct SpecialContext {
     pub is_admin: bool,
+    /// Set when nobody waits for the answer any more.
+    pub stop: Arc<AtomicBool>,
+    /// The scan or cleanup this belongs to. The next one ends it, even when a cancel that was
+    /// meant for it has been reset in between.
+    generation: u64,
+}
+
+impl SpecialContext {
+    pub(crate) fn new(is_admin: bool, stop: Arc<AtomicBool>) -> Self {
+        Self { is_admin, stop, generation: operation_generation() }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        user_cancelled() || self.stop.load(Ordering::Relaxed) || operation_generation() != self.generation
+    }
 }
 
 /// How a special measurement turned out.
@@ -115,7 +130,7 @@ impl SpecialMeasure {
         }
     }
 
-    fn unmeasured(reason: DeepCleanupScanReason) -> Self {
+    pub(crate) fn unmeasured(reason: DeepCleanupScanReason) -> Self {
         Self {
             availability: SpecialAvailability::Unmeasured(reason),
             bytes: 0,
@@ -162,8 +177,8 @@ fn user_cancelled() -> bool {
 /// handlers walk huge trees, so they get longer (they only run elevated).
 fn estimate_budget(kind: VolumeCacheKind) -> Duration {
     match kind {
-        VolumeCacheKind::UpdateCleanup | VolumeCacheKind::PreviousInstallations => Duration::from_secs(20),
-        _ => Duration::from_secs(3),
+        VolumeCacheKind::UpdateCleanup | VolumeCacheKind::PreviousInstallations => Duration::from_secs(60),
+        _ => Duration::from_secs(10),
     }
 }
 
@@ -204,12 +219,13 @@ fn measure_disk_cleanup(kind: VolumeCacheKind, ctx: &SpecialContext) -> SpecialM
     let gave_up = Arc::new(AtomicBool::new(false));
     let (tx, rx) = mpsc::channel();
     let flag = Arc::clone(&gave_up);
+    let ctx = SpecialContext { stop: Arc::clone(&ctx.stop), ..*ctx };
     let started = Instant::now();
     let spawned = std::thread::Builder::new()
         .name("deep-cleanup-volume-cache".into())
         .spawn(move || {
             let should_cancel = || {
-                user_cancelled() || flag.load(Ordering::Relaxed) || started.elapsed() >= budget
+                ctx.is_cancelled() || flag.load(Ordering::Relaxed) || started.elapsed() >= budget
             };
             let _ = tx.send(volume_cache_estimate_cancellable(kind, &should_cancel));
         });
@@ -240,7 +256,7 @@ pub(crate) fn tool_error_measure(error: &DevToolError) -> SpecialMeasure {
 }
 
 pub(crate) fn measure_special(kind: SpecialKind, ctx: &SpecialContext) -> SpecialMeasure {
-    let cancel = || user_cancelled();
+    let cancel = || ctx.is_cancelled();
     match kind {
         SpecialKind::RecycleBin => match query_recycle_bin() {
             // A non-empty bin always reports at least one item.
@@ -368,6 +384,18 @@ pub(crate) fn toolchain_outcome(results: &[(RustToolchainUninstallStatus, u64)])
     outcome
 }
 
+/// Purges on a fresh thread so COM is initialized STA regardless of the caller's apartment.
+/// `None` when the handler could not run at all.
+pub(crate) fn purge_on_worker(kind: VolumeCacheKind) -> Option<VolumeCachePurge> {
+    std::thread::Builder::new()
+        .name("volume-cache-purge".into())
+        .spawn(move || volume_cache_purge(kind, &|| user_cancelled()))
+        .ok()?
+        .join()
+        .ok()?
+        .ok()
+}
+
 pub(crate) fn execute_special(kind: SpecialKind, ctx: &SpecialContext) -> SpecialOutcome {
     let cancel = || user_cancelled();
     match kind {
@@ -389,14 +417,9 @@ pub(crate) fn execute_special(kind: SpecialKind, ctx: &SpecialContext) -> Specia
             if volume == VolumeCacheKind::PreviousInstallations && !windows_old_present() {
                 return SpecialOutcome::new(DeepCleanupExecStatus::Skipped, Some(DeepCleanupExecReason::NotApplicable));
             }
-            // Fresh thread so COM is initialized STA regardless of the caller's apartment.
-            let joined = std::thread::Builder::new()
-                .name("deep-cleanup-volume-purge".into())
-                .spawn(move || volume_cache_purge(volume, &|| user_cancelled()))
-                .map(|handle| handle.join());
-            match joined {
-                Ok(Ok(Ok(purge))) => purge_outcome(purge.status, purge.released_bytes),
-                _ => SpecialOutcome {
+            match purge_on_worker(volume) {
+                Some(purge) => purge_outcome(purge.status, purge.released_bytes),
+                None => SpecialOutcome {
                     failed: 1,
                     ..SpecialOutcome::new(DeepCleanupExecStatus::Failed, Some(DeepCleanupExecReason::ItemsFailed))
                 },

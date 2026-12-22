@@ -109,7 +109,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onDocumentPoin
 }
 .menu h3 {
   margin: 0 14px 6px;
-  font-size: 0.9375rem;
+  font-size: var(--text-section);
 }
 .menu label {
   display: flex;
@@ -124,13 +124,13 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onDocumentPoin
 }
 .menu strong {
   display: block;
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
   font-weight: 600;
 }
 .menu small,
 .menu p {
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--text-small);
   line-height: 1.5;
 }
 .menu p {

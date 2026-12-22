@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { MousePointer2 } from '@lucide/vue';
+import PtDial from '@/components/custom/pt-dial.vue';
 import PtPageShell from '@/components/custom/pt-page-shell.vue';
 import PtSoftSelect from '@/components/custom/pt-soft-select.vue';
 import PtSwitch from '@/components/custom/pt-switch.vue';
@@ -11,6 +13,7 @@ import {
   type JigglerNumberKey,
   type MouseJigglerSettings,
 } from '@/lib/models/mouse-jiggler';
+import { gaugeSegments } from '@/lib/utils/dial';
 import { useMouseJigglerStore } from '@/stores/mouse-jiggler-store';
 
 const { t } = useI18n();
@@ -35,6 +38,18 @@ function span(totalSeconds: number): string {
   return t('mouseJiggler.span.seconds', { seconds });
 }
 
+/** Seconds until the next move, only while it waits for one. */
+const secondsLeft = computed(() => {
+  const s = status.value;
+  if (s?.phase !== 'waiting' || s.nextMoveAtMs == null) return null;
+  return Math.max(0, Math.ceil((s.nextMoveAtMs - now.value) / 1000));
+});
+/** The dial runs down against the longest pause that can be picked. */
+const waitPercent = computed(() => {
+  if (secondsLeft.value === null) return running.value ? 100 : 0;
+  return (secondsLeft.value / Math.max(1, settings.value?.intervalMaxSecs ?? 1)) * 100;
+});
+
 const statusTitle = computed(() =>
   running.value ? t('mouseJiggler.status.runningTitle') : t('mouseJiggler.status.stoppedTitle')
 );
@@ -45,10 +60,6 @@ const statusBody = computed(() => {
   if (s.phase === 'moving') return t('mouseJiggler.status.moving');
   if (s.phase === 'waitingForIdle') {
     return t('mouseJiggler.status.waitingForIdle', { time: span(settings.value?.idleSecs ?? 0) });
-  }
-  if (s.phase === 'waiting') {
-    const left = s.nextMoveAtMs == null ? 0 : Math.ceil((s.nextMoveAtMs - now.value) / 1000);
-    return t('mouseJiggler.status.nextMove', { time: span(left) });
   }
   if (s.stopReason === 'timeLimit') return t('mouseJiggler.status.stoppedTimeLimit');
   if (s.stopReason === 'unavailable') return t('mouseJiggler.status.stoppedUnavailable');
@@ -122,36 +133,31 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <PtPageShell :title="t('mouseJiggler.title')" narrow>
-    <template v-if="settings && status" #actions>
-      <button
-        v-if="running"
-        type="button"
-        class="pt-btn"
-        :disabled="store.working"
-        @click="store.stop()"
-      >
-        {{ t('mouseJiggler.stop') }}
-      </button>
-      <button
-        v-else
-        type="button"
-        class="pt-btn pt-btn-primary"
-        :disabled="store.working"
-        @click="store.start()"
-      >
-        {{ t('mouseJiggler.start') }}
-      </button>
-    </template>
-
+  <PtPageShell :title="t('mouseJiggler.title')">
     <template v-if="settings && status && limits">
-      <section class="state" :data-running="running" aria-live="polite">
+      <section class="pt-stage" aria-live="polite">
+        <PtDial :segments="gaugeSegments(waitPercent)" :busy="status.phase === 'moving'">
+          <template v-if="secondsLeft !== null">
+            <strong class="pt-dial-value" :class="secondsLeft < 60 ? 'next' : 'next-long'">{{ span(secondsLeft) }}</strong>
+            <span class="pt-dial-label">{{ t('mouseJiggler.status.untilNext') }}</span>
+          </template>
+          <MousePointer2 v-else class="glyph" :data-on="running || undefined" :size="48" :stroke-width="1.5" aria-hidden="true" />
+        </PtDial>
         <h2>{{ statusTitle }}</h2>
-        <p>{{ statusBody }}</p>
-        <p v-if="statusMeta" class="meta">{{ statusMeta }}</p>
+        <!-- One line in every phase, so the button below never moves. -->
+        <p>{{ secondsLeft !== null ? statusMeta : statusBody }}</p>
+        <p v-if="!running && statusMeta">{{ statusMeta }}</p>
         <p v-if="status.lastIssue === 'blocked'" class="issue" role="alert">
           {{ t('mouseJiggler.issue.blocked') }}
         </p>
+        <div class="pt-stage-actions">
+          <button v-if="running" type="button" class="pt-btn pt-btn-large" :disabled="store.working" @click="store.stop()">
+            {{ t('mouseJiggler.stop') }}
+          </button>
+          <button v-else type="button" class="pt-btn pt-btn-primary pt-btn-large" :disabled="store.working" @click="store.start()">
+            {{ t('mouseJiggler.start') }}
+          </button>
+        </div>
       </section>
 
       <section class="pt-sheet">
@@ -356,36 +362,21 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.state {
-  flex: none;
-  padding: 12px 14px 13px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-panel);
-  background: var(--surface-soft);
-}
-/* On is a solid block, like a used cell: readable from across the room. */
-.state[data-running='true'] {
-  border-color: var(--primary);
-  background: var(--primary);
-  color: var(--primary-foreground);
-}
-.state[data-running='true'] p {
-  color: inherit;
-}
-.state h2 {
-  margin: 0;
-  font-size: 1.1875rem;
-  line-height: 1.25;
-}
-.state p {
-  margin: 2px 0 0;
+.glyph {
   color: var(--muted-foreground);
-  font-size: 0.8125rem;
-  font-variant-numeric: tabular-nums;
 }
-.state .issue {
-  font-weight: 600;
+.glyph[data-on] {
+  color: var(--primary-ink);
+}
+.next {
+  font-size: var(--text-dial);
+}
+.next-long {
+  font-size: var(--text-lead);
+}
+.pt-stage .issue {
   color: var(--warning);
+  font-weight: 600;
 }
 .select {
   width: 150px;
@@ -397,7 +388,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 8px;
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--text-small);
 }
 .num {
   width: 68px;

@@ -1,16 +1,17 @@
 //! Installed program inventory: which entries are shown, their typed metadata, and how each one
 //! is uninstalled.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use pctoolkit_platform::{RegistryKeyPath, RegistryRoot, StorePackage, UninstallEntry};
+use pctoolkit_platform::{map_on_threads, RegistryKeyPath, RegistryRoot, StorePackage, UninstallEntry};
 use serde::Serialize;
 
 use super::matching::{first_path, ProtectedRoots};
+use crate::folder_tree::folder_sizes;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -340,31 +341,6 @@ pub(crate) fn derive_install_dir(entry: &UninstallEntry, protected: &ProtectedRo
     None
 }
 
-/// Size of a folder tree without following junctions; stops at `budget` entries.
-pub(crate) fn folder_size(path: &Path, budget: &mut u32) -> u64 {
-    let mut total = 0u64;
-    let mut stack = vec![path.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else { continue };
-        for entry in entries.flatten() {
-            if *budget == 0 {
-                return total;
-            }
-            *budget -= 1;
-            let Ok(meta) = entry.metadata() else { continue };
-            if is_reparse(&meta) {
-                continue;
-            }
-            if meta.is_dir() {
-                stack.push(entry.path());
-            } else {
-                total = total.saturating_add(meta.len());
-            }
-        }
-    }
-    total
-}
-
 #[cfg(windows)]
 pub(crate) fn is_reparse(meta: &fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
@@ -457,6 +433,30 @@ fn entry_id(key: &RegistryKeyPath) -> String {
     format!("d:{root}:{view}:{leaf}")
 }
 
+/// Folder sizes of the programs whose installer did not report one, by position in `listed`.
+fn measured_sizes(
+    listed: &[(RegistryKeyPath, UninstallEntry)],
+    facts: &[(InstallerKind, Option<PathBuf>)],
+) -> HashMap<usize, u64> {
+    /// Only a drive that hardly answers gets here; the size then stays unknown.
+    const LIMIT: Duration = Duration::from_secs(15);
+    let (positions, folders): (Vec<usize>, Vec<PathBuf>) = listed
+        .iter()
+        .zip(facts)
+        .enumerate()
+        .filter(|(_, ((_, entry), _))| entry.estimated_size_kb == 0)
+        .filter_map(|(index, (_, (_, dir)))| {
+            let dir = dir.as_ref()?;
+            let meta = fs::symlink_metadata(dir).ok()?;
+            // A program folder that was moved to another drive is often a link to its new place.
+            let real = if is_reparse(&meta) { fs::canonicalize(dir).ok()? } else { dir.clone() };
+            Some((index, real))
+        })
+        .unzip();
+    let sizes = folder_sizes(&folders, Some(Instant::now() + LIMIT));
+    positions.into_iter().zip(sizes).filter_map(|(index, size)| Some((index, size?))).collect()
+}
+
 /// Builds desktop program records. `on_entry(index, total, record)` reports each program as soon as
 /// its record is built so the UI can show live progress.
 pub(crate) fn desktop_records(
@@ -464,32 +464,23 @@ pub(crate) fn desktop_records(
     protected: &ProtectedRoots,
     on_entry: &mut dyn FnMut(usize, usize, &ProgramRecord),
 ) -> Vec<ProgramRecord> {
-    let started = Instant::now();
     let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    let listed: Vec<UninstallEntry> = entries.into_iter().filter(should_list).collect();
+    let listed: Vec<(RegistryKeyPath, UninstallEntry)> = entries
+        .into_iter()
+        .filter(should_list)
+        .filter_map(|entry| Some((entry.key.clone()?, entry)))
+        .filter(|(_, entry)| {
+            seen.insert((entry.display_name.trim().to_lowercase(), entry.display_version.trim().to_lowercase()))
+        })
+        .collect();
+    let facts = map_on_threads(&listed, || (), |_, (_, entry)| {
+        (detect_installer_kind(entry, file_has_nsis_marker), derive_install_dir(entry, protected))
+    });
+    let mut sizes = measured_sizes(&listed, &facts);
     let total = listed.len();
-    for (index, entry) in listed.into_iter().enumerate() {
-        let dedupe = format!(
-            "{}|{}",
-            entry.display_name.trim().to_lowercase(),
-            entry.display_version.trim().to_lowercase()
-        );
-        if !seen.insert(dedupe) {
-            continue;
-        }
-        let Some(key) = entry.key.clone() else { continue };
-        let kind = detect_installer_kind(&entry, file_has_nsis_marker);
-        let install_dir = derive_install_dir(&entry, protected);
-        let mut size_bytes = entry.estimated_size_kb.saturating_mul(1024);
-        // Measure only when the installer did not report a size, within a global time budget so
-        // listing stays responsive on machines with hundreds of programs.
-        if size_bytes == 0 && started.elapsed().as_secs() < 2 {
-            if let Some(dir) = install_dir.as_ref().filter(|d| d.is_dir()) {
-                let mut budget = 40_000;
-                size_bytes = folder_size(dir, &mut budget);
-            }
-        }
+    let mut out = Vec::new();
+    for (index, ((key, entry), (kind, install_dir))) in listed.into_iter().zip(facts).enumerate() {
+        let size_bytes = sizes.remove(&index).unwrap_or(entry.estimated_size_kb.saturating_mul(1024));
         let program = InstalledProgram {
             id: entry_id(&key),
             name: entry.display_name.trim().to_string(),

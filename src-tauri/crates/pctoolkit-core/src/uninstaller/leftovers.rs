@@ -16,11 +16,12 @@ use pctoolkit_platform::{
 };
 use serde::Serialize;
 
-use super::inventory::{folder_size, is_reparse};
+use super::inventory::is_reparse;
 use super::matching::{
     compact, is_distinctive, is_same_or_inside, is_shared_with, mentions_folder, path_key,
     NameSet, ProtectedRoots,
 };
+use crate::folder_tree::folder_sizes;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -247,6 +248,10 @@ fn scan_uninstall_key(ctx: &ScanContext<'_>, out: &mut Collector) {
     }
 }
 
+fn folder_size(folder: &Path) -> u64 {
+    folder_sizes(&[folder.to_path_buf()], None).into_iter().next().flatten().unwrap_or(0)
+}
+
 fn push_folder(ctx: &ScanContext<'_>, out: &mut Collector, path: PathBuf, confidence: LeftoverConfidence) {
     // Offer (and later remove) the normalized spelling that the policy actually checked.
     let Some(path) = ctx.protected.normalize(&path) else { return };
@@ -258,8 +263,7 @@ fn push_folder(ctx: &ScanContext<'_>, out: &mut Collector, path: PathBuf, confid
         return;
     }
     let (kind, bytes) = if meta.is_dir() {
-        let mut budget = 200_000;
-        (LeftoverKind::Folder, folder_size(&path, &mut budget))
+        (LeftoverKind::Folder, folder_size(&path))
     } else {
         (LeftoverKind::File, meta.len())
     };
@@ -424,8 +428,7 @@ fn scan_named_folders(ctx: &ScanContext<'_>, out: &mut Collector) {
         if real_dir {
             // Store app data folders live under the protected Packages root; the exact family
             // folder is owned by this package alone.
-            let mut budget = 200_000;
-            let bytes = folder_size(&packages, &mut budget);
+            let bytes = folder_size(&packages);
             let before = out.items.len();
             out.push(
                 LeftoverKind::Folder,

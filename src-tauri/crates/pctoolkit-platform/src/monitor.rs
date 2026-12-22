@@ -1,8 +1,9 @@
 use serde::Serialize;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use sysinfo::{Disks, System};
+use sysinfo::System;
 
+use crate::gpu::{sample_nvidia, GpuSample};
 use crate::{PlatformError, PlatformResult};
 
 /// One persistent sampler: CPU usage needs prior samples to diff against, so a
@@ -13,68 +14,78 @@ fn shared_system() -> &'static Mutex<System> {
     SYSTEM.get_or_init(|| Mutex::new(System::new()))
 }
 
-/// nvidia-smi is slow; running it on every 1s titlebar poll lets late replies
-/// overwrite fresher RAM% with stale values. Cache and refresh occasionally.
-fn cached_gpu_sample() -> Option<crate::gpu::GpuSample> {
-    struct GpuCache {
-        at: Instant,
-        sample: Option<crate::gpu::GpuSample>,
-    }
-    static CACHE: OnceLock<Mutex<GpuCache>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| {
-        Mutex::new(GpuCache {
-            at: Instant::now()
-                .checked_sub(Duration::from_secs(60))
-                .unwrap_or_else(Instant::now),
-            sample: None,
-        })
-    });
-    let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
-    if guard.at.elapsed() >= Duration::from_secs(5) {
-        guard.sample = crate::gpu::sample_nvidia().ok();
-        guard.at = Instant::now();
-    }
-    guard.sample.clone()
+/// Busy and total processor time since Windows started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CpuTimes {
+    busy: u64,
+    total: u64,
 }
 
-/// Re-enumerating volumes is the expensive part of a disk sample; doing it on every
-/// 1 s titlebar poll wasted work. Keep one list, refresh only the system drive's space
-/// numbers per poll, and re-list occasionally so drive changes are still noticed.
-const DISK_RELIST_INTERVAL: Duration = Duration::from_secs(30);
+/// Busy share of the time between two samples, 0..=100.
+fn cpu_load(earlier: CpuTimes, later: CpuTimes) -> f32 {
+    let total = later.total.saturating_sub(earlier.total);
+    if total == 0 {
+        return 0.0;
+    }
+    let busy = later.busy.saturating_sub(earlier.busy);
+    (busy as f64 / total as f64 * 100.0).clamp(0.0, 100.0) as f32
+}
 
-fn system_drive_usage() -> (u64, u64) {
-    use sysinfo::DiskRefreshKind;
-    struct DiskCache {
-        listed_at: Instant,
-        disks: Disks,
-    }
-    static CACHE: OnceLock<Mutex<DiskCache>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| {
-        Mutex::new(DiskCache {
-            listed_at: Instant::now(),
-            disks: Disks::new_with_refreshed_list(),
-        })
+/// Processor load since the previous call. The first call has nothing to compare with, so it
+/// measures a short moment itself instead of reporting a made-up number.
+fn cpu_usage() -> f32 {
+    const FIRST_SAMPLE: Duration = Duration::from_millis(120);
+    static PREVIOUS: Mutex<Option<CpuTimes>> = Mutex::new(None);
+    let mut previous = PREVIOUS.lock().unwrap_or_else(|p| p.into_inner());
+    let earlier = previous.or_else(|| {
+        let first = imp::cpu_times();
+        std::thread::sleep(FIRST_SAMPLE);
+        first
     });
-    let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
-    if guard.listed_at.elapsed() >= DISK_RELIST_INTERVAL {
-        guard.disks.refresh(true);
-        guard.listed_at = Instant::now();
+    let later = imp::cpu_times();
+    *previous = later;
+    match (earlier, later) {
+        (Some(earlier), Some(later)) => cpu_load(earlier, later),
+        // More than 64 processors: the performance counters see all processor groups.
+        _ => {
+            let mut sys = shared_system().lock().unwrap_or_else(|p| p.into_inner());
+            sys.refresh_cpu_usage();
+            sys.global_cpu_usage()
+        }
     }
-    let system_mount = system_drive_mount();
-    guard
-        .disks
-        .list_mut()
-        .iter_mut()
-        .find(|d| {
-            let mount = d.mount_point().to_string_lossy();
-            mount.eq_ignore_ascii_case(&system_mount) || mount == "/"
-        })
-        .map(|d| {
-            d.refresh_specifics(DiskRefreshKind::nothing().with_storage());
-            let total = d.total_space();
-            (total, total.saturating_sub(d.available_space()))
-        })
-        .unwrap_or((0, 0))
+}
+
+const GPU_REFRESH: Duration = Duration::from_secs(5);
+/// Most PCs have no NVIDIA driver; it can still be installed while the app runs.
+const GPU_ABSENT_RECHECK: Duration = Duration::from_secs(600);
+
+struct GpuCache {
+    checked: Option<Instant>,
+    refreshing: bool,
+    sample: Option<GpuSample>,
+}
+
+impl GpuCache {
+    fn due(&self, now: Instant) -> bool {
+        let pause = if self.sample.is_some() { GPU_REFRESH } else { GPU_ABSENT_RECHECK };
+        !self.refreshing && self.checked.is_none_or(|at| now.saturating_duration_since(at) >= pause)
+    }
+}
+
+/// The newest known graphics sample. `nvidia-smi` can take a second or more, so it runs on its own
+/// thread and never holds up the titlebar; the next poll picks the result up.
+fn latest_gpu_sample() -> Option<GpuSample> {
+    static CACHE: Mutex<GpuCache> = Mutex::new(GpuCache { checked: None, refreshing: false, sample: None });
+    let mut cache = CACHE.lock().unwrap_or_else(|p| p.into_inner());
+    if cache.due(Instant::now()) {
+        let started = std::thread::Builder::new().name("gpu-sample".into()).spawn(|| {
+            let sample = sample_nvidia().ok();
+            let mut cache = CACHE.lock().unwrap_or_else(|p| p.into_inner());
+            *cache = GpuCache { checked: Some(Instant::now()), refreshing: false, sample };
+        });
+        cache.refreshing = started.is_ok();
+    }
+    cache.sample.clone()
 }
 
 fn system_drive_mount() -> String {
@@ -108,13 +119,7 @@ pub struct OsLabel {
 }
 
 pub fn sample_monitor() -> PlatformResult<MonitorSample> {
-    let cpu = {
-        let mut sys = shared_system()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        sys.refresh_cpu_usage();
-        sys.global_cpu_usage()
-    };
+    let cpu = cpu_usage();
 
     // Same Win32 source as the Memory page (Task Manager / WMC / IObit semantics).
     let (memory_total, memory_used, memory_percent) = match crate::memory::memory_stats() {
@@ -139,7 +144,7 @@ pub fn sample_monitor() -> PlatformResult<MonitorSample> {
         }
     };
 
-    let (disk_total, disk_used) = system_drive_usage();
+    let (disk_total, disk_used) = imp::volume_usage(&system_drive_mount()).unwrap_or((0, 0));
     let disk_percent = if disk_total == 0 {
         0.0
     } else {
@@ -153,7 +158,7 @@ pub fn sample_monitor() -> PlatformResult<MonitorSample> {
         System::os_version().unwrap_or_default()
     );
 
-    let gpu = cached_gpu_sample();
+    let gpu = latest_gpu_sample();
     Ok(MonitorSample {
         cpu,
         memory_percent,
@@ -223,5 +228,86 @@ pub fn require_admin() -> PlatformResult<()> {
         Ok(())
     } else {
         Err(PlatformError::PermissionDenied)
+    }
+}
+
+#[cfg(windows)]
+mod imp {
+    use super::CpuTimes;
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    use windows::Win32::System::Threading::{GetActiveProcessorGroupCount, GetSystemTimes};
+
+    /// `None` when Windows splits the processors into groups, because this call then only covers
+    /// the group of the calling thread.
+    pub(super) fn cpu_times() -> Option<CpuTimes> {
+        let ticks = |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
+        let (mut idle, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default());
+        unsafe {
+            if GetActiveProcessorGroupCount() != 1 {
+                return None;
+            }
+            GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)).ok()?;
+        }
+        // Kernel time includes idle time.
+        let total = ticks(kernel) + ticks(user);
+        Some(CpuTimes { busy: total.saturating_sub(ticks(idle)), total })
+    }
+
+    /// Total and used bytes of one volume. Only that volume is asked, so an empty card reader or
+    /// a sleeping USB disk cannot delay the answer.
+    pub(super) fn volume_usage(root: &str) -> Option<(u64, u64)> {
+        let (mut available, mut total) = (0u64, 0u64);
+        unsafe { GetDiskFreeSpaceExW(&HSTRING::from(root), Some(&mut available), Some(&mut total), None) }.ok()?;
+        Some((total, total.saturating_sub(available)))
+    }
+}
+
+#[cfg(not(windows))]
+mod imp {
+    pub(super) fn cpu_times() -> Option<super::CpuTimes> {
+        None
+    }
+    pub(super) fn volume_usage(_root: &str) -> Option<(u64, u64)> {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_is_the_busy_share_between_two_samples() {
+        let at = |busy, total| CpuTimes { busy, total };
+        assert_eq!(cpu_load(at(100, 1_000), at(150, 1_200)), 25.0);
+        assert_eq!(cpu_load(at(100, 1_000), at(100, 1_000)), 0.0);
+        // Counters that step back (sleep, clock change) never give a load outside 0..=100.
+        assert_eq!(cpu_load(at(500, 1_000), at(400, 1_100)), 0.0);
+        assert_eq!(cpu_load(at(0, 1_000), at(900, 1_100)), 100.0);
+    }
+
+    #[test]
+    fn graphics_are_asked_again_only_when_due() {
+        let now = Instant::now();
+        let sample = GpuSample { name: "GPU".into(), utilization: 1.0, memory_used: 0, memory_total: 0, temperature: 40.0 };
+        let mut cache = GpuCache { checked: None, refreshing: false, sample: None };
+        assert!(cache.due(now));
+        cache.checked = Some(now);
+        assert!(!cache.due(now + GPU_REFRESH));
+        assert!(cache.due(now + GPU_ABSENT_RECHECK));
+        cache.sample = Some(sample);
+        assert!(cache.due(now + GPU_REFRESH));
+        cache.refreshing = true;
+        assert!(!cache.due(now + GPU_ABSENT_RECHECK));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_first_snapshot_already_has_real_numbers() {
+        let sample = sample_monitor().unwrap();
+        assert!((0.0..=100.0).contains(&sample.cpu));
+        assert!(sample.disk_total > sample.disk_used && sample.disk_used > 0);
     }
 }

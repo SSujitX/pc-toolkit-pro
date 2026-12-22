@@ -4,31 +4,38 @@ import { useI18n } from 'vue-i18n';
 import { ArrowRight, Paintbrush } from '@lucide/vue';
 import PtPageShell from '@/components/custom/pt-page-shell.vue';
 import PtBlockMap from '@/components/custom/pt-block-map.vue';
+import PtDialButton from '@/components/custom/pt-dial-button.vue';
 import PtConfirmDialog from '@/components/custom/pt-confirm-dialog.vue';
 import PtOperationWorkspace from '@/components/custom/pt-operation-workspace.vue';
+import type { DialTone } from '@/lib/utils/dial';
 import { formatBytes } from '@/lib/utils/format';
 import type { CleanerPreset } from '@/lib/models/actions';
 import { PAGE_IDS } from '@/lib/models/application-shell';
 import { useAppStore } from '@/stores/app-store';
 import { useCleanerStore } from '@/stores/cleaner-store';
 import { useDeepCleanerStore } from '@/stores/deep-cleaner-store';
+import { useMemoryCleanerStore } from '@/stores/memory-cleaner-store';
 import { useMonitorStore } from '@/stores/monitor-store';
 
 const { t, te } = useI18n();
 const app = useAppStore();
 const store = useCleanerStore();
 const deep = useDeepCleanerStore();
+const memory = useMemoryCleanerStore();
 const monitor = useMonitorStore();
 const confirmOpen = ref(false);
 const pendingPreset = ref<CleanerPreset | null>(null);
 const nowMs = ref(Date.now());
 let elapsedTimer: number | null = null;
 
-const presets = ['tempPrefetchRecycle', 'recycleOnly', 'diskCleanup'] as const;
+/** One dial segment each: temporary files, Prefetch, Recycle Bin. */
+const CLEANED: readonly DialTone[] = ['ready', 'ready', 'ready'];
+/** The two smaller jobs; temporary files are the button in the dial. */
+const presets = ['recycleOnly', 'diskCleanup'] as const;
 
 /* Drive map: the shell already polls the snapshot, so the map is live without extra work. */
 const MAP_COLUMNS = 60;
-const MAP_ROWS = 4;
+const MAP_ROWS = 2;
 const diskTotal = computed(() => monitor.snapshot?.diskTotal ?? 0);
 const diskUsed = computed(() => monitor.snapshot?.diskUsed ?? 0);
 const diskFree = computed(() => Math.max(0, diskTotal.value - diskUsed.value));
@@ -42,7 +49,7 @@ const progressPct = computed(() => {
   // `current` is the step that is running, so its own share is not done yet.
   return Math.round((Math.max(0, store.progress.current - 0.5) / store.progress.total) * 100);
 });
-/** Core reports the running step by its type name, for example `TempFiles`. */
+/** Core reports the running step by name: `TempFiles`, or a Windows area such as `updateCleanup`. */
 const stepText = computed(() => {
   const name = store.progress?.message ?? '';
   const key = `cleaner.steps.${name.charAt(0).toLowerCase()}${name.slice(1)}`;
@@ -55,10 +62,18 @@ const stats = computed(() => [
 const resultText = computed(() => {
   const result = store.result;
   if (!result) return '';
-  if (store.resultPreset === 'diskCleanup') return t('cleaner.resultOpened');
+  if (result.diskCleanup) {
+    return result.freedBytes
+      ? t('cleaner.resultWindows', { bytes: formatBytes(result.freedBytes) })
+      : t('cleaner.resultWindowsNothing');
+  }
   if (!result.filesRemoved && !result.freedBytes) return t('cleaner.resultNothing');
   return t('cleaner.result', { bytes: formatBytes(result.freedBytes), count: result.filesRemoved.toLocaleString() }, result.filesRemoved);
 });
+
+/** What a Windows cleanup had to leave out. */
+const needsAdminCount = computed(() => store.result?.diskCleanup?.needsAdminCount ?? 0);
+const filesLeft = computed(() => (store.result?.diskCleanup?.filesLeftCount ?? 0) > 0);
 
 // Elapsed derives from the store's start timestamp, so it stays right after re-mounting mid-run.
 const elapsedSec = computed(() =>
@@ -83,11 +98,6 @@ onUnmounted(() => {
 });
 
 function requestRun(preset: CleanerPreset) {
-  // Opening the Windows tool deletes nothing by itself, so there is nothing to confirm.
-  if (preset === 'diskCleanup') {
-    void store.runPreset(preset);
-    return;
-  }
   pendingPreset.value = preset;
   confirmOpen.value = true;
 }
@@ -114,13 +124,18 @@ function confirmRun() {
     />
 
     <div v-else class="cleaner">
-      <section class="drive pt-panel">
-        <header>
-          <h2 class="pt-section-title">{{ t('cleaner.map.title') }}</h2>
-          <p class="pt-figure">
-            {{ t('cleaner.map.free', { free: formatBytes(diskFree), total: formatBytes(diskTotal) }) }}
-          </p>
-        </header>
+      <section class="pt-stage">
+        <PtDialButton
+          :segments="CLEANED"
+          :title="t('cleaner.tempPrefetchRecycle.run')"
+          :detail="t('cleaner.tempPrefetchRecycle.scope')"
+          @click="requestRun('tempPrefetchRecycle')"
+        />
+        <h2>{{ t('cleaner.map.freeLine', { free: formatBytes(diskFree), total: formatBytes(diskTotal) }) }}</h2>
+        <p>{{ t('cleaner.tempPrefetchRecycle.body') }}</p>
+      </section>
+
+      <section class="drive">
         <PtBlockMap
           :total="diskTotal"
           :used="diskUsed"
@@ -139,20 +154,29 @@ function confirmRun() {
         </footer>
       </section>
 
-      <p v-if="store.result" class="pt-notice" data-tone="success" role="status">{{ resultText }}</p>
+      <p v-if="store.result" class="pt-notice" data-tone="success" role="status">
+        {{ resultText }}
+        <template v-if="filesLeft">{{ t('cleaner.resultFilesLeft') }}</template>
+      </p>
+      <p v-if="store.result && needsAdminCount" class="pt-notice admin" data-tone="warning">
+        <span>{{ t('cleaner.resultNeedsAdmin', { count: needsAdminCount }, needsAdminCount) }}</span>
+        <button
+          type="button"
+          class="pt-btn pt-btn-small"
+          :disabled="memory.restartingElevated"
+          @click="memory.restartAsAdministrator()"
+        >
+          {{ t('memoryCleaner.elevateConfirm') }}
+        </button>
+      </p>
 
-      <section class="pt-panel">
-        <div v-for="preset in presets" :key="preset" class="pt-row">
-          <div class="pt-row-copy">
-            <strong>{{ t(`cleaner.${preset}.title`) }}</strong>
-            <small>{{ t(`cleaner.${preset}.body`) }}</small>
+      <section class="pt-panel jobs">
+        <div v-for="preset in presets" :key="preset" class="job">
+          <div>
+            <h2>{{ t(`cleaner.${preset}.title`) }}</h2>
+            <p>{{ t(`cleaner.${preset}.body`) }}</p>
           </div>
-          <button
-            type="button"
-            class="pt-btn run"
-            :class="{ 'pt-btn-primary': preset === 'tempPrefetchRecycle' }"
-            @click="requestRun(preset)"
-          >
+          <button type="button" class="pt-btn run" @click="requestRun(preset)">
             {{ t(`cleaner.${preset}.run`) }}
           </button>
         </div>
@@ -178,32 +202,25 @@ function confirmRun() {
 <style scoped>
 .cleaner {
   display: flex;
-  flex: none;
+  min-height: 0;
   flex-direction: column;
-  gap: 14px;
+  gap: 20px;
+  overflow: auto;
+  padding-bottom: 28px;
+}
+.pt-stage {
+  padding-bottom: 8px;
 }
 .drive {
-  padding: 14px;
-}
-.drive header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 4px 16px;
-  margin-bottom: 12px;
-}
-.drive header p {
-  margin: 0;
-  font-size: 1.125rem;
+  flex: none;
 }
 .drive footer {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 18px;
-  margin-top: 10px;
+  gap: 4px 20px;
+  margin-top: 14px;
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--text-small);
   font-variant-numeric: tabular-nums;
 }
 .key {
@@ -218,7 +235,7 @@ function confirmRun() {
   background: var(--cell-empty);
 }
 .key[data-kind='used']::before {
-  background: var(--primary);
+  background: var(--data);
 }
 .key[data-kind='reclaim']::before {
   background: var(--reclaim);
@@ -226,11 +243,52 @@ function confirmRun() {
 .scale {
   margin-left: auto;
 }
-.pt-row {
-  min-height: 60px;
+.admin {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+/* Two smaller jobs side by side, each with its button next to its text. */
+.jobs {
+  display: grid;
+  flex: none;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.job {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 18px;
+}
+.job + .job {
+  border-left: 1px solid var(--border);
+}
+.job h2 {
+  margin: 0;
+  font-size: var(--text-body);
+  line-height: 20px;
+}
+.job p {
+  margin: 2px 0 0;
+  color: var(--muted-foreground);
+  font-size: var(--text-small);
+  line-height: 19px;
 }
 .run {
-  min-width: 84px;
+  min-width: 88px;
+  flex: none;
+}
+@media (max-width: 860px) {
+  .jobs {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .job + .job {
+    border-top: 1px solid var(--border);
+    border-left: 0;
+  }
 }
 .deep-link {
   display: flex;
@@ -238,13 +296,13 @@ function confirmRun() {
   align-items: center;
   justify-content: space-between;
   gap: 6px 16px;
-  padding: 2px 14px;
+  padding: 0;
   border: 0;
   border-radius: var(--radius-control);
   background: transparent;
   color: var(--muted-foreground);
   font: inherit;
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
   text-align: left;
   cursor: pointer;
 }
@@ -252,7 +310,7 @@ function confirmRun() {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  color: var(--primary);
+  color: var(--primary-ink);
   font-weight: 600;
 }
 .deep-link:hover strong {

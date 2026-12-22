@@ -1,5 +1,4 @@
-use serde::{Deserialize, Serialize};
-use std::process::Command;
+use serde::Serialize;
 
 use crate::gpu::sample_nvidia;
 use crate::monitor::sample_monitor;
@@ -73,49 +72,6 @@ pub struct SystemInformation {
     pub copy_text: String,
 }
 
-#[derive(Debug, Deserialize, Default)]
-#[serde(rename_all = "camelCase", default)]
-struct HwFacts {
-    cpu_name: String,
-    cpu_cores: u32,
-    cpu_threads: u32,
-    cpu_max_clock_mhz: f64,
-    cpu_current_clock_mhz: f64,
-    cpu_l2_kb: u32,
-    cpu_l3_kb: u32,
-    cpu_socket: String,
-    ram_names: Vec<String>,
-    ram_type: String,
-    ram_speed: String,
-    ram_slots_used: u32,
-    memory_slots_total: u32,
-    max_memory_gb: f64,
-    disk_device: String,
-    disk_type: String,
-    disk_total_gb: f64,
-    disk_free_gb: f64,
-    storage_devices: Vec<String>,
-    monitors: Vec<String>,
-    gpu_name: String,
-    board_product: String,
-    board_manufacturer: String,
-    board_version: String,
-    chipset: String,
-    bios_version: String,
-    bios_manufacturer: String,
-    bios_date: String,
-    system_model: String,
-    os_edition: String,
-    os_version: String,
-    os_build: String,
-    os_experience: String,
-    power_supply_name: String,
-    power_supplies: Vec<String>,
-    batteries: Vec<String>,
-    power_plan: String,
-    ac_line_status: String,
-}
-
 pub fn load_system_information() -> PlatformResult<SystemInformation> {
     load_system_information_with_progress(|_| {})
 }
@@ -140,7 +96,9 @@ pub fn load_system_information_with_progress(
         total: TOTAL,
         message: "querying hardware inventory".into(),
     });
-    let facts = query_hw_facts().unwrap_or_default();
+    // The graphics driver's tool can take a second to answer, so it runs next to the rest.
+    let nvidia = std::thread::spawn(|| sample_nvidia().ok());
+    let facts = crate::hardware_facts::collect();
 
     on_progress(SystemInfoProgress {
         phase: "gpu".into(),
@@ -148,7 +106,7 @@ pub fn load_system_information_with_progress(
         total: TOTAL,
         message: "reading graphics sensors".into(),
     });
-    let nvidia = sample_nvidia().ok();
+    let nvidia = nvidia.join().ok().flatten();
 
     on_progress(SystemInfoProgress {
         phase: "assemble".into(),
@@ -432,210 +390,6 @@ fn build_copy_text(info: &SystemInformation) -> String {
     text
 }
 
-fn query_hw_facts() -> Option<HwFacts> {
-    let script = r#"
-$ErrorActionPreference = 'SilentlyContinue'
-$cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
-$cs = Get-CimInstance Win32_ComputerSystem | Select-Object -First 1
-$bb = Get-CimInstance Win32_BaseBoard | Select-Object -First 1
-$bios = Get-CimInstance Win32_BIOS | Select-Object -First 1
-$pa = Get-CimInstance Win32_PhysicalMemoryArray | Select-Object -First 1
-$mems = @(Get-CimInstance Win32_PhysicalMemory)
-$disk = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='C:'" | Select-Object -First 1
-$parts = Get-CimInstance Win32_DiskDriveToDiskPartition -ErrorAction SilentlyContinue
-$ldp = Get-CimInstance Win32_LogicalDiskToPartition -ErrorAction SilentlyContinue |
-  Where-Object { $_.Dependent -match 'DeviceID="C:"' } | Select-Object -First 1
-$diskDrive = $null
-if ($ldp) {
-  $part = ($ldp.Antecedent -replace '.*DeviceID="([^"]+)".*','$1')
-  $map = $parts | Where-Object { $_.Dependent -match [regex]::Escape($part) } | Select-Object -First 1
-  if ($map) {
-    $ddid = ($map.Antecedent -replace '.*DeviceID="([^"]+)".*','$1')
-    $diskDrive = Get-CimInstance Win32_DiskDrive | Where-Object { $_.DeviceID -eq $ddid } | Select-Object -First 1
-  }
-}
-if (-not $diskDrive) { $diskDrive = Get-CimInstance Win32_DiskDrive | Select-Object -First 1 }
-
-$media = 'Unknown'
-if ($diskDrive) {
-  if ($diskDrive.Model -match 'NVMe|SSD') { $media = if ($diskDrive.Model -match 'NVMe') { 'NVMe SSD' } else { 'SSD' } }
-  elseif ($diskDrive.InterfaceType -eq 'SCSI' -and $diskDrive.Model -match 'SSD') { $media = 'SSD' }
-  elseif ($diskDrive.MediaType -match 'Fixed') {
-    $bustype = (Get-PhysicalDisk -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -eq $diskDrive.Model } | Select-Object -First 1).MediaType
-    if ($bustype) { $media = "$bustype" } else { $media = 'HDD/SSD' }
-  }
-}
-
-$ramTypeMap = @{ 20='DDR'; 21='DDR2'; 24='DDR3'; 26='DDR4'; 34='DDR5' }
-$ramType = 'Unknown'
-$ramSpeed = 'Unknown'
-$ramNames = @()
-foreach ($m in $mems) {
-  if ($m.PartNumber) { $ramNames += ($m.PartNumber.Trim()) }
-  elseif ($m.Manufacturer) { $ramNames += ($m.Manufacturer.Trim()) }
-  if ($ramTypeMap.ContainsKey([int]$m.SMBIOSMemoryType)) { $ramType = $ramTypeMap[[int]$m.SMBIOSMemoryType] }
-  if ($m.ConfiguredClockSpeed -gt 0) { $ramSpeed = "$($m.ConfiguredClockSpeed) MHz" }
-  elseif ($m.Speed -gt 0) { $ramSpeed = "$($m.Speed) MHz" }
-}
-$ramNames = $ramNames | Where-Object { $_ } | Select-Object -Unique
-
-$chip = 'Unknown'
-$ide = Get-CimInstance Win32_IDEController -ErrorAction SilentlyContinue | Select-Object -First 1
-if ($ide -and $ide.Name) { $chip = $ide.Name }
-else {
-  $pci = Get-CimInstance Win32_PnPEntity -ErrorAction SilentlyContinue |
-    Where-Object { $_.Name -match 'Chipset|Host Bridge|PCH' } |
-    Select-Object -First 1
-  if ($pci) { $chip = $pci.Name }
-}
-
-$monitors = @()
-try {
-  Add-Type -AssemblyName System.Windows.Forms -ErrorAction SilentlyContinue
-  $i = 0
-  [System.Windows.Forms.Screen]::AllScreens | ForEach-Object {
-    $i++
-    $b = $_.Bounds
-    $primary = if ($_.Primary) { ' (Primary)' } else { '' }
-    $name = 'Display'
-    $monitors += ("{0} | {1}x{2}{3}" -f $name, $b.Width, $b.Height, $primary)
-  }
-} catch {}
-$cimMon = @(Get-CimInstance Win32_DesktopMonitor -ErrorAction SilentlyContinue | Where-Object { $_.Name })
-$vcMon = @(Get-CimInstance WmiMonitorID -Namespace root\wmi -ErrorAction SilentlyContinue)
-if ($cimMon.Count -gt 0 -or $vcMon.Count -gt 0) {
-  $monitors = @()
-  $n = 0
-  if ($vcMon.Count -gt 0) {
-    foreach ($m in $vcMon) {
-      $n++
-      $name = (($m.UserFriendlyName | Where-Object { $_ -ne 0 } | ForEach-Object { [char]$_ }) -join '').Trim()
-      $mfr = (($m.ManufacturerName | Where-Object { $_ -ne 0 } | ForEach-Object { [char]$_ }) -join '').Trim()
-      if (-not $name) { $name = "Monitor $n" }
-      if (-not $mfr) { $mfr = 'Unknown' }
-      $monitors += ("{0} | {1}" -f $name, $mfr)
-    }
-  } else {
-    foreach ($m in $cimMon) {
-      $n++
-      $monitors += ("{0} | {1}" -f $m.Name, $(if ($m.MonitorManufacturer) { $m.MonitorManufacturer } else { 'Unknown' }))
-    }
-  }
-}
-# Merge resolution from screens when counts match
-try {
-  $screens = [System.Windows.Forms.Screen]::AllScreens
-  for ($i = 0; $i -lt [Math]::Min($monitors.Count, $screens.Count); $i++) {
-    $b = $screens[$i].Bounds
-    $primary = if ($screens[$i].Primary) { ' (Primary)' } else { '' }
-    $monitors[$i] = ("{0} | {1}x{2}{3}" -f $monitors[$i], $b.Width, $b.Height, $primary)
-  }
-} catch {}
-$vc = Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { $_.Name -and $_.Name -notmatch 'Microsoft Basic' }
-$gpuName = if ($vc) { ($vc | Select-Object -First 1).Name } else { 'Unknown' }
-
-$storage = @()
-$idx = 0
-Get-CimInstance Win32_DiskDrive | ForEach-Object {
-  $idx++
-  $gb = if ($_.Size) { [math]::Round($_.Size/1GB,1) } else { 0 }
-  $storage += ("{0} - {1} GB" -f $_.Model.Trim(), $gb)
-}
-
-$psuNames = @()
-Get-CimInstance Win32_PowerSupply -ErrorAction SilentlyContinue | ForEach-Object {
-  foreach ($v in @($_.Name, $_.Description, $_.Caption)) { if ($v) { $psuNames += $v.Trim() } }
-}
-Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue |
-  Where-Object { $_.FriendlyName -match 'Power Supply|PSU|UPS|AC Adapter|Charger|Power Adapter' } |
-  ForEach-Object { $psuNames += $_.FriendlyName.Trim() }
-$psuNames = $psuNames | Where-Object { $_ -and $_ -notmatch '^(Root|ACPI)' } | Select-Object -Unique
-$psu = if ($psuNames) { $psuNames[0] } else { 'Not reported by Windows' }
-
-$batteries = @()
-Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue | ForEach-Object {
-  $pct = if ($null -ne $_.EstimatedChargeRemaining) { "$($_.EstimatedChargeRemaining)%" } else { 'n/a' }
-  $batteries += ("{0} · {1}" -f $(if ($_.Name) { $_.Name } else { 'Battery' }), $pct)
-}
-
-$plan = $null
-try { $plan = (Get-CimInstance -Namespace root\cimv2\power -ClassName Win32_PowerPlan -Filter "IsActive='true'").ElementName } catch {}
-if (-not $plan) {
-  $m = powercfg /getactivescheme 2>$null
-  if ($m -match '\((.+)\)') { $plan = $Matches[1] }
-}
-$ac = 'Unknown'
-$b = Get-CimInstance Win32_Battery | Select-Object -First 1
-if (-not $b) { $ac = 'Online (no battery device)' }
-elseif ($b.BatteryStatus -eq 1) { $ac = 'Offline (on battery)' }
-elseif ($b.BatteryStatus -eq 2 -or $b.BatteryStatus -eq 3 -or $b.BatteryStatus -ge 6) { $ac = 'Online (AC power)' }
-
-$cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
-$maxMemGb = 0
-if ($pa -and $pa.MaxCapacity) { $maxMemGb = [math]::Round($pa.MaxCapacity / 1MB, 0) }
-
-[pscustomobject]@{
-  cpuName = $cpu.Name
-  cpuCores = [uint32]$cpu.NumberOfCores
-  cpuThreads = [uint32]$cpu.NumberOfLogicalProcessors
-  cpuMaxClockMhz = [double]$cpu.MaxClockSpeed
-  cpuCurrentClockMhz = [double]$cpu.CurrentClockSpeed
-  cpuL2Kb = [uint32]$cpu.L2CacheSize
-  cpuL3Kb = [uint32]$cpu.L3CacheSize
-  cpuSocket = $cpu.SocketDesignation
-  ramNames = @($ramNames)
-  ramType = $ramType
-  ramSpeed = $ramSpeed
-  ramSlotsUsed = [uint32]$mems.Count
-  memorySlotsTotal = [uint32]$(if ($pa) { $pa.MemoryDevices } else { 0 })
-  maxMemoryGb = [double]$maxMemGb
-  diskDevice = $(if ($diskDrive) { $diskDrive.Model.Trim() } else { 'Unknown' })
-  diskType = $media
-  diskTotalGb = [double]$(if ($disk -and $disk.Size) { [math]::Round($disk.Size/1GB,1) } else { 0 })
-  diskFreeGb = [double]$(if ($disk -and $disk.FreeSpace) { [math]::Round($disk.FreeSpace/1GB,1) } else { 0 })
-  storageDevices = @($storage)
-  monitors = @($monitors)
-  gpuName = $gpuName
-  boardProduct = $(if ($bb) { $bb.Product } else { '' })
-  boardManufacturer = $(if ($bb) { $bb.Manufacturer } else { '' })
-  boardVersion = $(if ($bb) { $bb.Version } else { '' })
-  chipset = $chip
-  biosVersion = $(if ($bios) { $bios.SMBIOSBIOSVersion } else { '' })
-  biosManufacturer = $(if ($bios) { $bios.Manufacturer } else { '' })
-  biosDate = $(if ($bios) { $bios.ReleaseDate } else { '' })
-  systemModel = $(if ($cs) { $cs.Model } else { '' })
-  osEdition = $cv.ProductName
-  osVersion = $cv.DisplayVersion
-  osBuild = ("{0}.{1}" -f $cv.CurrentBuild, $cv.UBR)
-  osExperience = ("Windows Feature Experience Pack {0}.{1}" -f $cv.CurrentBuild, $cv.UBR)
-  powerSupplyName = $psu
-  powerSupplies = @($psuNames)
-  batteries = @($batteries)
-  powerPlan = $(if ($plan) { $plan } else { 'Unknown' })
-  acLineStatus = $ac
-} | ConvertTo-Json -Compress
-"#;
-
-    let mut cmd = Command::new(crate::registry::powershell_exe());
-    cmd.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", script]);
-    crate::process::hide_console(&mut cmd);
-    let output = cmd.output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if text.is_empty() {
-        return None;
-    }
-    let mut facts: HwFacts = serde_json::from_str(&text).ok()?;
-    if let Some(d) = query_ps(
-        r#"$d=(Get-CimInstance Win32_BIOS).ReleaseDate; if ($d) { $d.ToString('MM/dd/yyyy') }"#,
-    ) {
-        facts.bios_date = d;
-    }
-    Some(facts)
-}
-
 fn format_uptime(seconds: u64) -> String {
     let days = seconds / 86400;
     let hours = (seconds % 86400) / 3600;
@@ -685,22 +439,6 @@ fn non_empty(s: &str) -> Option<String> {
         None
     } else {
         Some(t.to_string())
-    }
-}
-
-fn query_ps(expression: &str) -> Option<String> {
-    let mut cmd = Command::new(crate::registry::powershell_exe());
-    cmd.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", expression]);
-    crate::process::hide_console(&mut cmd);
-    let output = cmd.output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if text.is_empty() {
-        None
-    } else {
-        Some(text)
     }
 }
 

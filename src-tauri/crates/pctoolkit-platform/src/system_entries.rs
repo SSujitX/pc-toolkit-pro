@@ -162,10 +162,7 @@ pub fn list_scheduled_tasks() -> Vec<ScheduledTaskFact> {
 #[cfg(windows)]
 fn list_tasks_com() -> Option<Vec<ScheduledTaskFact>> {
     use windows::core::BSTR;
-    use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
-        COINIT_MULTITHREADED,
-    };
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
     use windows::Win32::System::TaskScheduler::{ITaskFolder, ITaskService, TaskScheduler};
     use windows::Win32::System::Variant::VARIANT;
 
@@ -202,8 +199,8 @@ fn list_tasks_com() -> Option<Vec<ScheduledTaskFact>> {
         }
     }
 
-    let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
-    let result = (|| unsafe {
+    let _com = crate::com::ComScope::multi_threaded();
+    (|| unsafe {
         let service: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER).ok()?;
         let empty = VARIANT::default();
         service.Connect(&empty, &empty, &empty, &empty).ok()?;
@@ -211,11 +208,7 @@ fn list_tasks_com() -> Option<Vec<ScheduledTaskFact>> {
         let mut out = Vec::new();
         walk(&root, &mut out, 0);
         Some(out)
-    })();
-    if initialized {
-        unsafe { CoUninitialize() };
-    }
-    result
+    })()
 }
 
 #[cfg(windows)]

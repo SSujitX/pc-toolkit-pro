@@ -49,6 +49,7 @@ export interface AreaOutcome {
   id: MemoryAreaId;
   status: AreaStatus;
   detail?: string | null;
+  elapsedMs?: number;
 }
 
 export interface MemoryOptimizeResult {

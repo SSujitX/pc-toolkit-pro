@@ -217,9 +217,7 @@ function onLeave() {
   white-space: nowrap;
 }
 .brand-text strong {
-  font-family: var(--font-display);
-  font-size: 1.0625rem;
-  font-stretch: 87.5%;
+  font-size: var(--text-section);
   font-weight: 600;
 }
 .sidebar.expanded .brand {
@@ -264,7 +262,8 @@ function onLeave() {
 .sidebar.expanded .search-entry {
   /* One pixel less than a nav item, so the border does not shift the icon off the rail's axis. */
   padding-inline: 11px;
-  border: 1px solid color-mix(in oklab, var(--border) 80%, var(--foreground));
+  border: 1px solid var(--border);
+  background: color-mix(in oklab, var(--foreground) 5%, transparent);
   color: var(--muted-foreground);
 }
 .search-entry:hover {
@@ -273,7 +272,7 @@ function onLeave() {
 .search-keys {
   display: none;
   margin-inline-start: auto;
-  font-size: 0.6875rem;
+  font-size: var(--text-meta);
 }
 .sidebar.expanded .search-keys {
   display: inline;
@@ -293,7 +292,7 @@ function onLeave() {
   overflow: hidden;
   opacity: 0;
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--text-small);
 }
 .sidebar.expanded .nav-group-label {
   max-height: 20px;
@@ -359,7 +358,7 @@ function onLeave() {
   overflow: hidden;
   opacity: 0;
   white-space: nowrap;
-  font-size: 0.84375rem;
+  font-size: var(--text-body);
 }
 .sidebar.expanded .nav-label {
   max-width: 160px;

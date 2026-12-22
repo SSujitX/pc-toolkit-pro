@@ -2,10 +2,12 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { MemoryStick } from '@lucide/vue';
+import PtDial from '@/components/custom/pt-dial.vue';
 import PtPageShell from '@/components/custom/pt-page-shell.vue';
 import PtOperationWorkspace from '@/components/custom/pt-operation-workspace.vue';
 import PtSoftSelect from '@/components/custom/pt-soft-select.vue';
 import { MEMORY_AREA_IDS, type MemoryAreaId } from '@/lib/models/memory-cleaner';
+import { gaugeSegments } from '@/lib/utils/dial';
 import { formatBytes } from '@/lib/utils/format';
 import { useMemoryCleanerStore } from '@/stores/memory-cleaner-store';
 
@@ -24,9 +26,6 @@ const sourceValue = computed(() => {
   if (area) return t(`memoryCleaner.areas.${area}`);
   return t('memoryCleaner.preparing');
 });
-const statsRows = computed(() => [
-  { label: t('common.elapsed'), value: t('common.elapsedSeconds', { count: elapsedSec.value }) },
-]);
 
 const meters = computed(() => {
   const s = store.stats;
@@ -45,6 +44,7 @@ const meters = computed(() => {
     },
   ];
 });
+const physicalPercent = computed(() => store.stats?.physicalLoadPercent ?? 0);
 const selectedCount = computed(() => store.selectedAreas.length);
 const thresholdLabel = computed(() => {
   const percent = store.settings.autoFreeBelowPercent;
@@ -136,53 +136,50 @@ function areaDetail(status: string, detail?: string | null) {
 </script>
 
 <template>
-  <PtPageShell :title="t('memoryCleaner.title')" content-mode="workspace">
-    <template #actions>
-      <button
-        type="button"
-        class="pt-btn pt-btn-primary"
-        :disabled="isBusy || selectedCount === 0"
-        @click="store.requestOptimize('manual')"
-      >
-        {{ t('memoryCleaner.run') }}
-      </button>
-    </template>
-
+  <PtPageShell :title="t('memoryCleaner.title')">
     <PtOperationWorkspace
       v-if="isBusy"
       :status="t('memoryCleaner.optimizing')"
       :title="t('memoryCleaner.optimizing')"
       :source-value="sourceValue"
       :progress="progressPct"
-      :stats="statsRows"
       :hint="t('memoryCleaner.cancelHint')"
       :icon="MemoryStick"
+      in-place
+      :detail="t('common.elapsedSeconds', { count: elapsedSec })"
       :cancel-label="t('common.cancel')"
       @cancel="store.cancel()"
     />
 
-    <div v-else class="memory">
-      <section class="meters pt-panel">
-        <div v-for="meter in meters" :key="meter.id" class="meter">
-          <span class="meter-name">{{ t(`memoryCleaner.${meter.id}`) }}</span>
-          <span
-            class="pt-cells"
-            role="meter"
-            aria-valuemin="0"
-            aria-valuemax="100"
-            :aria-valuenow="Math.round(meter.percent)"
-            :aria-label="t(`memoryCleaner.${meter.id}`)"
-          >
-            <span class="fill" :style="{ '--value': meter.percent }" />
-          </span>
-          <strong class="pt-figure">{{ Math.round(meter.percent) }}%</strong>
-          <span class="meter-detail">
-            {{ t('memoryCleaner.usedFree', { used: formatBytes(meter.used), free: formatBytes(meter.free) }) }}
-          </span>
-        </div>
-      </section>
+    <section v-else class="pt-stage">
+      <PtDial
+        :segments="gaugeSegments(physicalPercent)"
+        :percent="physicalPercent"
+        :label="t('memoryCleaner.physical')"
+      >
+        <strong class="pt-dial-value">{{ Math.round(physicalPercent) }}%</strong>
+        <span class="pt-dial-label">{{ t('memoryCleaner.inUse') }}</span>
+      </PtDial>
+      <p class="usage">
+        <template v-for="meter in meters" :key="meter.id">
+          <span>{{ t(`memoryCleaner.${meter.id}`) }}</span>
+          <span>{{ t('memoryCleaner.usedFree', { used: formatBytes(meter.used), free: formatBytes(meter.free) }) }}</span>
+        </template>
+      </p>
+      <div class="pt-stage-actions">
+        <button
+          type="button"
+          class="pt-btn pt-btn-primary pt-btn-large"
+          :disabled="selectedCount === 0"
+          @click="store.requestOptimize('manual')"
+        >
+          {{ t('memoryCleaner.run') }}
+        </button>
+      </div>
+    </section>
 
-      <section v-if="store.result" class="pt-notice result" data-tone="success" role="status">
+    <div class="memory" :inert="isBusy" :data-busy="isBusy || undefined">
+      <section v-if="store.result && !isBusy" class="pt-notice result" data-tone="success" role="status">
         <div>
           <strong>{{
             t('memoryCleaner.result', { bytes: formatBytes(store.result.freedBytes), count: cleanedCount }, cleanedCount)
@@ -195,7 +192,7 @@ function areaDetail(status: string, detail?: string | null) {
 
       <div class="columns">
         <section>
-          <header class="column-head">
+          <header class="pt-section-head">
             <h2 class="pt-section-title">{{ t('memoryCleaner.areasTitle') }}</h2>
             <span class="column-actions">
               <button type="button" class="pt-link" @click="selectRecommended">
@@ -206,8 +203,8 @@ function areaDetail(status: string, detail?: string | null) {
               </button>
             </span>
           </header>
-          <div class="pt-panel areas">
-            <label v-for="id in MEMORY_AREA_IDS" :key="id" class="area">
+          <div class="pt-panel pt-choices" style="--columns: 2">
+            <label v-for="id in MEMORY_AREA_IDS" :key="id" class="pt-choice">
               <input type="checkbox" :checked="!!store.settings.areas[id]" @change="toggleArea(id)" />
               <span>
                 <strong>{{ t(`memoryCleaner.areas.${id}`) }}</strong>
@@ -229,7 +226,7 @@ function areaDetail(status: string, detail?: string | null) {
         </section>
 
         <section>
-          <header class="column-head">
+          <header class="pt-section-head">
             <h2 class="pt-section-title">{{ t('memoryCleaner.autoTitle') }}</h2>
           </header>
           <div class="pt-panel auto">
@@ -252,6 +249,7 @@ function areaDetail(status: string, detail?: string | null) {
                 max="100"
                 step="1"
                 :value="store.settings.autoFreeBelowPercent"
+                :style="{ '--value': store.settings.autoFreeBelowPercent }"
                 @input="store.setAutoFreeBelowPercent(Number(($event.target as HTMLInputElement).value))"
               />
             </label>
@@ -268,30 +266,23 @@ function areaDetail(status: string, detail?: string | null) {
   display: flex;
   flex: none;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
 }
-.meters {
-  flex: none;
-  padding: 6px 14px;
+.memory[data-busy] {
+  opacity: 0.55;
 }
-.meter {
+/* Two short lines, lined up like a table under the dial. */
+.usage {
   display: grid;
-  min-height: 42px;
-  grid-template-columns: 112px minmax(0, 1fr) 52px 210px;
-  align-items: center;
-  gap: 14px;
-  font-size: 0.8125rem;
+  grid-template-columns: auto auto;
+  gap: 2px 18px;
+  margin-top: 16px;
+  text-align: left;
 }
-.meter .pt-cells {
-  height: 16px;
-}
-.meter strong {
-  font-size: 1.1875rem;
-  text-align: right;
-}
-.meter-detail {
-  color: var(--muted-foreground);
-  font-variant-numeric: tabular-nums;
+/* As tall as the working view, so the options stay where they are while it cleans. */
+.pt-stage {
+  min-height: 356px;
+  padding-bottom: 12px;
 }
 .result {
   flex: none;
@@ -307,57 +298,25 @@ function areaDetail(status: string, detail?: string | null) {
 }
 .columns {
   display: grid;
-  grid-template-columns: minmax(0, 3fr) minmax(280px, 2fr);
+  grid-template-columns: minmax(0, 1fr) 320px;
   align-items: start;
-  gap: 14px 20px;
-}
-.column-head {
-  display: flex;
-  min-height: 26px;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 6px;
+  gap: 20px;
 }
 .column-actions {
   display: flex;
-  gap: 14px;
-}
-.areas {
-  padding: 4px 0;
-}
-.area {
-  display: flex;
-  min-height: 44px;
-  align-items: center;
-  gap: 12px;
-  padding: 4px 14px;
-  cursor: pointer;
-}
-.area:hover {
-  background: var(--surface-soft);
-}
-.area strong {
-  display: block;
-  font-size: 0.8125rem;
-  font-weight: 600;
-}
-.area small {
-  color: var(--muted-foreground);
-  font-size: 0.75rem;
+  gap: 16px;
 }
 .admin {
   margin-top: 8px;
 }
 .auto {
-  padding: 12px 14px 14px;
+  padding: 18px;
 }
 .auto-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 14px;
-  font-size: 0.8125rem;
 }
 .interval {
   width: 150px;
@@ -365,7 +324,7 @@ function areaDetail(status: string, detail?: string | null) {
 }
 .threshold {
   flex-wrap: wrap;
-  margin-top: 14px;
+  margin-top: 18px;
 }
 .threshold strong {
   font-weight: 600;
@@ -373,19 +332,11 @@ function areaDetail(status: string, detail?: string | null) {
 }
 .threshold input {
   width: 100%;
-  margin: 0;
-  accent-color: var(--primary);
-  cursor: pointer;
 }
 .auto .pt-note {
   margin-top: 10px;
 }
-@media (max-width: 1040px) {
-  .meter {
-    grid-template-columns: 100px minmax(0, 1fr) 48px 190px;
-  }
-}
-@media (max-width: 860px) {
+@media (max-width: 1140px) {
   .columns {
     grid-template-columns: minmax(0, 1fr);
   }

@@ -76,6 +76,22 @@ fn item(category: CareCategoryId, id: &str, risk: CareRisk, fixable: bool, needs
     }
 }
 
+/// A scan without late checks.
+fn run_scan<E: Fn(CareProgress) + Send + Sync>(
+    categories: &[&dyn CareCategory],
+    weights: &HashMap<CareCategoryId, f64>,
+    is_admin: bool,
+    stop: Arc<AtomicBool>,
+    skips: &HashMap<CareCategoryId, Arc<AtomicBool>>,
+    workers: usize,
+    on_event: E,
+) -> CareScanReport {
+    let late = LateChecks { categories: &[], stop: Arc::new(AtomicBool::new(false)) };
+    let (report, pending) = super::run_scan(categories, late, weights, is_admin, stop, skips, workers, on_event);
+    assert!(pending.is_none());
+    report
+}
+
 fn flags(ids: &[CareCategoryId]) -> HashMap<CareCategoryId, Arc<AtomicBool>> {
     ids.iter().map(|id| (*id, Arc::new(AtomicBool::new(false)))).collect()
 }
@@ -221,6 +237,95 @@ fn percent_never_decreases() {
     assert!(seen.windows(2).all(|w| w[1] + 1e-9 >= w[0]), "{seen:?}");
 }
 
+// --- checks that finish later -----------------------------------------------------------------
+
+fn leaked(id: CareCategoryId, ms: u64, items: Vec<CareItem>) -> &'static dyn CareCategory {
+    Box::leak(Box::new(Fake::new(id, ms, items)))
+}
+
+#[test]
+fn a_slow_late_check_does_not_hold_the_others_back() {
+    use CareCategoryId::*;
+    let junk = Fake::new(Junk, 60, vec![item(Junk, "temp", CareRisk::Safe, true, false)]);
+    let disk = Fake::new(DiskHealth, 60, vec![]);
+    let slow = leaked(Software, 700, vec![item(Software, "app", CareRisk::Review, true, false)]);
+    let late = LateChecks { categories: &[slow], stop: Arc::new(AtomicBool::new(false)) };
+    let last = Mutex::new(None);
+    let started = Instant::now();
+    let (mut report, pending) = super::run_scan(
+        &[&junk, &disk],
+        late,
+        &HashMap::new(),
+        false,
+        Arc::new(AtomicBool::new(false)),
+        &flags(&[Junk, DiskHealth, Software]),
+        2,
+        |p| *last.lock().unwrap() = Some(p),
+    );
+    assert!(started.elapsed() < Duration::from_millis(500), "the scan must not wait for the late check");
+    let states: Vec<_> = report.categories.iter().map(|c| (c.category, c.state)).collect();
+    assert_eq!(
+        states,
+        vec![
+            (Junk, CareCategoryState::Issues),
+            (Software, CareCategoryState::Checking),
+            (DiskHealth, CareCategoryState::Clean),
+        ]
+    );
+    let last = last.lock().unwrap().clone().unwrap();
+    assert_eq!((last.phase, last.percent), (CarePhase::Complete, 100.0));
+
+    let results: Vec<_> = pending.expect("one check is still running").collect();
+    assert_eq!(results.len(), 1);
+    let late = CareLateResult { scan_id: report.scan_id.clone(), result: results[0].clone(), elapsed_ms: 700 };
+    merge_late_result(&mut report, &CareLateResult { scan_id: "other scan".into(), ..late.clone() });
+    assert_eq!(report.categories[1].state, CareCategoryState::Checking, "a result of another scan is ignored");
+    merge_late_result(&mut report, &late);
+    assert_eq!(report.categories[1].state, CareCategoryState::Issues);
+    assert_eq!((report.categories[1].items.len(), report.elapsed_ms), (1, 700));
+}
+
+#[test]
+fn a_fast_late_check_is_part_of_the_report() {
+    use CareCategoryId::*;
+    let junk = Fake::new(Junk, 200, vec![]);
+    let late = LateChecks { categories: &[leaked(WindowsUpdate, 10, vec![])], stop: Arc::new(AtomicBool::new(false)) };
+    let skips = flags(&[Junk, WindowsUpdate]);
+    let stop = Arc::new(AtomicBool::new(false));
+    let (report, pending) = super::run_scan(&[&junk], late, &HashMap::new(), false, stop, &skips, 1, |_| {});
+    assert!(pending.is_none());
+    assert!(report.categories.iter().all(|c| c.state == CareCategoryState::Clean));
+}
+
+#[test]
+fn stop_ends_late_checks_too() {
+    use CareCategoryId::*;
+    let junk = Fake::new(Junk, 2_000, vec![]);
+    let late_stop = Arc::new(AtomicBool::new(false));
+    let late = LateChecks { categories: &[leaked(Software, 5_000, vec![])], stop: late_stop.clone() };
+    let stop = Arc::new(AtomicBool::new(false));
+    let pressed = stop.clone();
+    let (report, pending) =
+        super::run_scan(&[&junk], late, &HashMap::new(), false, stop, &flags(&[Junk, Software]), 1, |p| {
+            if p.categories.iter().any(|c| c.status == CareRunStatus::Running) {
+                pressed.store(true, Ordering::SeqCst);
+            }
+        });
+    assert!(report.stopped && pending.is_none());
+    assert!(late_stop.load(Ordering::SeqCst));
+    assert!(report.categories.iter().all(|c| c.state == CareCategoryState::Skipped));
+}
+
+#[test]
+fn late_checks_are_waited_for_when_nothing_else_is_selected() {
+    let by_id = |id| registry().iter().find(|c| c.id() == id).unwrap().as_ref();
+    let software = by_id(CareCategoryId::Software);
+    let (waited, late) = split_late(&[software]);
+    assert_eq!((waited.len(), late.len()), (1, 0));
+    let (waited, late) = split_late(&[by_id(CareCategoryId::Junk), software]);
+    assert_eq!((waited[0].id(), late[0].id()), (CareCategoryId::Junk, CareCategoryId::Software));
+}
+
 // --- fix routing -----------------------------------------------------------------------------
 
 fn report_with(categories: Vec<CareCategoryScan>) -> CareScanReport {
@@ -346,7 +451,7 @@ fn fix_request_rejects_unknown_fields() {
 #[ignore]
 fn care_scan_smoke_on_this_machine() {
     let started = Instant::now();
-    let report = scan_care(&CareCategoryId::ALL, |_| {}).expect("care scan");
+    let report = scan_care(&CareCategoryId::ALL, |_| {}, |_| {}).expect("care scan");
     for c in &report.categories {
         println!(
             "{:<14} {:<14} items={:<4} count={:<7} bytes={:<12} elapsedMs={:<6} reason={:?}",

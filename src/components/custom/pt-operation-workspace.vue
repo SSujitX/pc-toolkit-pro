@@ -1,16 +1,18 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import type { Component } from 'vue';
+import PtDial from './pt-dial.vue';
+import { gaugeSegments } from '@/lib/utils/dial';
 
+/** Work in progress: the dial fills up, with the step and the live figures under it. */
 const props = withDefaults(
   defineProps<{
     status: string;
     title: string;
     sourceLabel?: string;
     sourceValue?: string;
-    sourceIcon?: Component;
     progress?: number;
-    /** No measurable progress: a segment sweeps across the bar instead of a percent fill. */
+    /** No measurable progress: the light keeps circling over an empty dial. */
     indeterminate?: boolean;
     hint?: string;
     stats?: Array<{ label: string; value: string }>;
@@ -18,11 +20,18 @@ const props = withDefaults(
     cancelLabel?: string;
     /** When false, hide the cancel control (read-only long loads). */
     cancellable?: boolean;
+    /**
+     * For pages that start from a dial and keep their options below it. The working dial takes
+     * exactly the place of the first one, so nothing moves: no figures or hint of their own, only
+     * `detail` inside the dial.
+     */
+    inPlace?: boolean;
+    /** Second line inside the dial, for example the running time. */
+    detail?: string;
   }>(),
   {
     sourceLabel: undefined,
     sourceValue: undefined,
-    sourceIcon: undefined,
     progress: 0,
     indeterminate: false,
     hint: undefined,
@@ -30,22 +39,22 @@ const props = withDefaults(
     icon: undefined,
     cancelLabel: 'Cancel',
     cancellable: true,
+    inPlace: false,
+    detail: undefined,
   }
 );
 
 const emit = defineEmits<{ cancel: [] }>();
 
-const progressClamped = computed(() =>
-  Math.min(100, Math.max(0, Number(props.progress) || 0))
-);
+const percent = computed(() => Math.min(100, Math.max(0, Number(props.progress) || 0)));
+const segments = computed(() => gaugeSegments(props.indeterminate ? 0 : percent.value));
 
 const isPath = computed(() => (props.sourceValue || '').includes('\\'));
 
-/** Keep the path row visually stable while deep paths flash by. */
+/** Both ends of a long path stay readable, and the line keeps its place while paths flash by. */
 const displaySource = computed(() => {
   const value = (props.sourceValue || '').trim();
-  if (!value) return '';
-  const max = 56;
+  const max = 64;
   if (value.length <= max) return value;
   const keep = Math.floor((max - 1) / 2);
   return `${value.slice(0, keep)}…${value.slice(-keep)}`;
@@ -53,178 +62,94 @@ const displaySource = computed(() => {
 </script>
 
 <template>
-  <div class="op-stage">
-    <div class="op-card pt-panel">
-      <div class="op-head">
-        <!-- Working spinner: always turning, never tied to the percentage on the bar below. -->
-        <span
-          class="working"
-          role="progressbar"
-          :aria-valuenow="indeterminate ? undefined : Math.round(progressClamped)"
-          aria-valuemin="0"
-          aria-valuemax="100"
-          :aria-label="status"
-        >
-          <span class="pt-spinner" aria-hidden="true" />
-          <component :is="icon" v-if="icon" class="working-icon" :size="17" :stroke-width="1.9" aria-hidden="true" />
-        </span>
-        <div class="op-copy">
-          <h2>{{ title }}</h2>
-          <p v-if="sourceLabel || displaySource" class="source" :title="sourceValue || undefined">
-            <span v-if="sourceLabel">{{ sourceLabel }}</span>
-            <!-- Paths get the path face; a step name is ordinary text. -->
-            <component :is="isPath ? 'code' : 'span'" v-if="displaySource" class="value">{{ displaySource }}</component>
-          </p>
-        </div>
-      </div>
-
-      <div class="bar-row">
-        <div class="pt-cells" data-busy="true" aria-hidden="true">
-          <span v-if="!indeterminate" class="fill" :style="{ '--value': progressClamped }" />
-          <span v-else class="sweep" />
-        </div>
-        <span v-if="!indeterminate" class="pt-figure bar-percent">{{ Math.round(progressClamped) }}%</span>
-      </div>
+  <div class="op" :data-in-place="inPlace || undefined">
+    <div class="pt-stage">
+      <PtDial :segments="segments" busy :percent="indeterminate ? undefined : percent" :label="status">
+        <strong v-if="!indeterminate" class="pt-dial-value">{{ Math.round(percent) }}%</strong>
+        <component :is="icon" v-else-if="icon" class="icon" :size="44" :stroke-width="1.4" aria-hidden="true" />
+        <span v-if="detail" class="pt-dial-label">{{ detail }}</span>
+      </PtDial>
+      <h2>{{ title }}</h2>
+      <p class="source" :title="sourceValue || undefined">
+        <span v-if="sourceLabel">{{ sourceLabel }}</span>
+        <component :is="isPath ? 'code' : 'span'" v-if="displaySource">{{ displaySource }}</component>
+      </p>
 
       <!-- Optional live detail (for example a feed of items being read). -->
       <slot />
 
-      <div v-if="stats?.length || cancellable" class="op-foot">
-        <dl class="stats">
-          <div v-for="stat in stats" :key="stat.label">
-            <dt>{{ stat.label }}</dt>
-            <dd class="pt-figure">{{ stat.value }}</dd>
-          </div>
-        </dl>
-        <button v-if="cancellable" type="button" class="pt-btn" @click="emit('cancel')">
-          {{ cancelLabel }}
-        </button>
+      <dl v-if="stats.length && !inPlace" class="stats">
+        <div v-for="stat in stats" :key="stat.label">
+          <dd>{{ stat.value }}</dd>
+          <dt>{{ stat.label }}</dt>
+        </div>
+      </dl>
+      <div v-if="cancellable" class="pt-stage-actions">
+        <button type="button" class="pt-btn" :title="inPlace ? hint : undefined" @click="emit('cancel')">{{ cancelLabel }}</button>
       </div>
-
-      <p v-if="hint" class="pt-note hint">{{ hint }}</p>
+      <p v-if="hint && !inPlace" class="pt-note">{{ hint }}</p>
     </div>
   </div>
 </template>
 
 <style scoped>
-.op-stage {
-  display: grid;
-  place-items: center;
+.op {
   width: 100%;
-  height: 100%;
-  min-height: 0;
-  padding: 16px;
-  animation: op-fade-in 180ms ease-out;
-}
-.op-card {
-  width: min(580px, 100%);
-  padding: 22px 24px;
-  /* Path and figure updates must not shift the centered panel. */
-  contain: layout style;
-}
-.op-head {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
-.working {
-  position: relative;
-  display: grid;
-  width: 42px;
-  height: 42px;
   flex: none;
-  place-items: center;
-  color: var(--primary);
 }
-.working .pt-spinner {
-  --spinner-size: 42px;
-  --spinner-width: 3px;
-  position: absolute;
-  inset: 0;
-}
-.op-copy {
-  min-width: 0;
+.op:not([data-in-place]) {
+  display: grid;
+  min-height: 0;
   flex: 1;
+  /* Optical centre: a little above the middle. */
+  place-content: center;
+  justify-content: stretch;
+  padding-bottom: 6vh;
 }
-.op-copy h2 {
-  margin: 0;
-  font-size: 1.125rem;
-  line-height: 1.3;
+.op[data-in-place] .pt-stage {
+  min-height: 356px;
+  padding-bottom: 12px;
+}
+.op[data-in-place] :is(h2, .pt-stage-actions) {
+  margin-top: 12px;
+}
+.icon {
+  color: var(--muted-foreground);
 }
 .source {
   display: flex;
-  height: 1.25rem;
-  align-items: baseline;
-  gap: 8px;
-  margin: 2px 0 0;
+  height: 21px;
+  max-width: 100%;
+  justify-content: center;
+  gap: 6px;
   overflow: hidden;
-  color: var(--muted-foreground);
-  font-size: 0.75rem;
   white-space: nowrap;
 }
-.source span {
-  flex: none;
-}
-.source .value {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--foreground);
-  text-overflow: ellipsis;
-}
 .source code {
-  font-size: 0.71875rem;
-}
-.bar-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-top: 18px;
-}
-.bar-row .pt-cells {
-  height: 14px;
-  flex: 1;
-}
-.bar-percent {
-  min-width: 42px;
-  font-size: 1rem;
-  text-align: right;
-}
-.op-foot {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 16px;
-  margin-top: 16px;
+  font-size: var(--text-small);
+  line-height: 21px;
 }
 .stats {
   display: flex;
-  min-width: 0;
-  flex-wrap: wrap;
-  gap: 8px 28px;
+  justify-content: center;
+  margin: 18px 0 0;
+}
+/* Fixed widths: growing figures must not push each other around. */
+.stats > div {
+  width: 128px;
+}
+.stats dd {
   margin: 0;
+  font-size: var(--text-section);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
 }
 .stats dt {
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--text-small);
 }
-.stats dd {
-  min-width: 72px;
-  margin: 1px 0 0;
-  font-size: 1rem;
-  white-space: nowrap;
-}
-.hint {
+.pt-stage .pt-note {
   margin-top: 14px;
-}
-@keyframes op-fade-in {
-  from {
-    opacity: 0;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .op-stage {
-    animation: none;
-  }
+  font-size: var(--text-small);
 }
 </style>

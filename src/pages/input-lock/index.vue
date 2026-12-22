@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { Lock, LockOpen } from '@lucide/vue';
 import PtConfirmDialog from '@/components/custom/pt-confirm-dialog.vue';
+import PtDial from '@/components/custom/pt-dial.vue';
 import PtPageShell from '@/components/custom/pt-page-shell.vue';
 import PtSwitch from '@/components/custom/pt-switch.vue';
 import {
@@ -13,6 +15,7 @@ import {
   type ShortcutCheck,
   type UnlockWordCheck,
 } from '@/lib/models/input-lock';
+import { gaugeSegments } from '@/lib/utils/dial';
 import { useAppStore } from '@/stores/app-store';
 import { useInputLockStore } from '@/stores/input-lock-store';
 
@@ -142,6 +145,11 @@ const confirmBody = computed(() => {
 });
 
 const confirmOpen = ref(false);
+// The dialog names the shortcut and the word, so it must not stay open when the lock starts some
+// other way (the shortcut or the word typed in any program).
+watch(locked, (isLocked) => {
+  if (isLocked) confirmOpen.value = false;
+});
 
 onMounted(() => {
   void store.startWatch();
@@ -154,38 +162,33 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <PtPageShell :title="t('inputLock.title')" narrow>
-    <template v-if="store.status?.available" #actions>
-      <button
-        v-if="locked"
-        type="button"
-        class="pt-btn"
-        :disabled="store.working"
-        @click="store.unlock()"
-      >
-        {{ t('inputLock.unlock') }}
-      </button>
-      <button
-        v-else
-        type="button"
-        class="pt-btn pt-btn-primary"
-        :disabled="store.working"
-        @click="confirmOpen = true"
-      >
-        {{ t('inputLock.lockNow') }}
-      </button>
-    </template>
-
+  <PtPageShell :title="t('inputLock.title')">
     <p v-if="store.status && !store.status.available" class="pt-notice" data-tone="warning">
       {{ t('inputLock.unavailable') }}
     </p>
 
     <template v-else-if="settings">
-      <section class="state" :data-locked="locked" aria-live="polite">
+      <section class="pt-stage" aria-live="polite">
+        <PtDial :segments="gaugeSegments(locked ? 100 : 0)">
+          <component :is="locked ? Lock : LockOpen" class="glyph" :data-on="locked || undefined" :size="50" :stroke-width="1.5" aria-hidden="true" />
+        </PtDial>
         <h2>{{ locked ? t('inputLock.status.lockedTitle') : t('inputLock.status.unlockedTitle') }}</h2>
         <!-- The shortcut is shown only while unlocked: whoever sits here must not read it. -->
-        <p v-if="locked">{{ lockedBody }}</p>
-        <p v-else>{{ t('inputLock.status.unlockedBody') }}</p>
+        <p>{{ locked ? lockedBody : t('inputLock.status.unlockedBody') }}</p>
+        <div class="pt-stage-actions">
+          <button v-if="locked" type="button" class="pt-btn pt-btn-large" :disabled="store.working" @click="store.unlock()">
+            {{ t('inputLock.unlock') }}
+          </button>
+          <button
+            v-else
+            type="button"
+            class="pt-btn pt-btn-primary pt-btn-large"
+            :disabled="store.working"
+            @click="confirmOpen = true"
+          >
+            {{ t('inputLock.lockNow') }}
+          </button>
+        </div>
       </section>
 
       <section class="pt-sheet">
@@ -335,34 +338,14 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.state {
-  flex: none;
-  padding: 12px 14px 13px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-panel);
-  background: var(--surface-soft);
-}
-/* On is a solid block, like a used cell: readable from across the room. */
-.state[data-locked='true'] {
-  border-color: var(--primary);
-  background: var(--primary);
-  color: var(--primary-foreground);
-}
-.state[data-locked='true'] p {
-  color: inherit;
-}
-.state h2 {
-  margin: 0;
-  font-size: 1.1875rem;
-  line-height: 1.25;
-}
-.state p {
-  margin: 2px 0 0;
+.glyph {
   color: var(--muted-foreground);
-  font-size: 0.8125rem;
+}
+.glyph[data-on] {
+  color: var(--primary-ink);
 }
 .issue.issue {
-  color: var(--destructive);
+  color: var(--destructive-ink);
 }
 .keys {
   display: inline-flex;
@@ -377,8 +360,7 @@ onBeforeUnmount(() => {
   border-radius: 5px;
   background: var(--card);
   color: var(--foreground);
-  font-family: var(--font-display);
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
   font-weight: 600;
   line-height: 1.2;
   text-align: center;
@@ -389,8 +371,8 @@ onBeforeUnmount(() => {
 }
 .recording {
   flex: none;
-  color: var(--primary);
-  font-size: 0.8125rem;
+  color: var(--primary-ink);
+  font-size: var(--text-body);
   font-weight: 600;
 }
 @media (max-width: 720px) {

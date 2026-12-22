@@ -6,6 +6,8 @@ pub mod care;
 pub mod cleaner;
 pub mod cleaner_ai_models;
 pub mod cleaner_deep;
+pub mod disk_cleanup;
+mod folder_tree;
 pub mod history;
 pub mod input_lock;
 pub mod memory;
@@ -24,7 +26,7 @@ pub use cleaner::{
 pub use cleaner_deep::{
     execute_deep_cleanup, list_deep_cleanup_drives, scan_deep_cleanup_with_progress,
     set_deep_cleanup_project_drives, DeepCleanupDrive, DeepCleanupExecuteRequest,
-    DeepCleanupGroup, DeepCleanupProgress, DeepCleanupResult, DeepCleanupRuleResult,
+    DeepCleanupGroup, DeepCleanupLateResult, DeepCleanupProgress, DeepCleanupResult, DeepCleanupRuleResult,
     DeepCleanupScan,
 };
 pub use history::{

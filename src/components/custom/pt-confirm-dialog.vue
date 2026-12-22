@@ -95,12 +95,12 @@ function onDismiss() {
 }
 .pt-dialog-header h2 {
   margin: 0;
-  font-size: 1.0625rem;
+  font-size: var(--text-section);
 }
 .pt-dialog-header p {
   margin: 8px 0 0;
   color: var(--muted-foreground);
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
   line-height: 1.5;
 }
 .pt-dialog-footer {

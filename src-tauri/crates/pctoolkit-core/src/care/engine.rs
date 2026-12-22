@@ -1,16 +1,20 @@
 //! Care scan / fix orchestration.
 //!
-//! - Scans run the selected categories in parallel on a small pool (min(cpus, 4) threads).
+//! - Scans run the selected categories in parallel on a small pool.
 //!   Execution order is longest-expected-first so one slow category does not finish last on an
 //!   otherwise idle pool; display order is always [`CareCategoryId::ALL`].
 //! - Overall percent is weighted by each category's expected duration, learned per category as an
 //!   exponential moving average persisted in `%LOCALAPPDATA%\PC Toolkit Pro\care-timings.json`
 //!   (unreadable / missing → `default_weight_ms`). Running categories interpolate by elapsed /
 //!   expected, capped at 95 %, so the bar never stalls on one slow category.
+//! - A check that can finish later (`CareCategory::can_finish_later`: a winget download, the
+//!   Windows Update search) has a thread of its own and never holds the others back: the scan
+//!   returns with that check in state `checking`, and its result follows as a [`CareLateResult`].
+//!   A new scan ends the late checks of the one before it.
 //! - Progress events are full snapshots, throttled to ~50 ms; state transitions emit at once.
 //! - The last scan stays in Core. Fix requests carry category + item ids only; ids that are not in
 //!   the last scan are skipped (`unknownItem`). Auto fix = `Safe && fixable && (!needs_admin || admin)`.
-//! - History gets one record per scan and per fix with counts only (no paths, no item names).
+//! - History gets one record per scan (once its last check is done) and per fix with counts only (no paths, no item names).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -37,7 +41,9 @@ pub const EVENT_INTERVAL: Duration = Duration::from_millis(50);
 const RUNNING_CAP: f64 = 0.95;
 /// EMA smoothing for learned timings (weight of the newest sample).
 const TIMING_ALPHA: f64 = 0.3;
-const MAX_WORKERS: usize = 4;
+/// The checks mostly wait for the drive, for other processes or for the network, so there are more
+/// of them at once than a small processor has cores.
+const WORKERS: usize = 6;
 const TIMINGS_VERSION: u32 = 1;
 
 // ---------------------------------------------------------------------------------------------
@@ -99,6 +105,16 @@ pub struct CareScanReport {
     /// The user pressed Stop; unfinished categories are `skipped`.
     pub stopped: bool,
     pub started_at_ms: i64,
+    pub elapsed_ms: u64,
+}
+
+/// Result of a check that was still running when its scan returned.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CareLateResult {
+    pub scan_id: String,
+    pub result: CareCategoryScan,
+    /// Time since the start of the scan.
     pub elapsed_ms: u64,
 }
 
@@ -168,6 +184,8 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 static STOP: OnceLock<Arc<AtomicBool>> = OnceLock::new();
 static SKIPS: Mutex<Option<HashMap<CareCategoryId, Arc<AtomicBool>>>> = Mutex::new(None);
 static LAST_SCAN: Mutex<Option<CareScanReport>> = Mutex::new(None);
+/// Stop flag of the late checks of the newest scan.
+static LATE_STOP: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
 static REGISTRY: OnceLock<Vec<Box<dyn CareCategory>>> = OnceLock::new();
 
 fn stop_flag() -> Arc<AtomicBool> {
@@ -176,6 +194,10 @@ fn stop_flag() -> Arc<AtomicBool> {
 
 fn registry() -> &'static [Box<dyn CareCategory>] {
     REGISTRY.get_or_init(categories::all)
+}
+
+pub(crate) fn is_busy() -> bool {
+    BUSY.load(Ordering::SeqCst)
 }
 
 struct BusyGuard;
@@ -213,6 +235,15 @@ pub fn skip_care_category(category: CareCategoryId) {
             flag.store(true, Ordering::SeqCst);
         }
     }
+}
+
+/// End the late checks of the previous scan and return the flag for those of the next one.
+fn renew_late_stop() -> Arc<AtomicBool> {
+    let next = Arc::new(AtomicBool::new(false));
+    if let Some(previous) = LATE_STOP.lock().unwrap_or_else(|e| e.into_inner()).replace(next.clone()) {
+        previous.store(true, Ordering::SeqCst);
+    }
+    next
 }
 
 /// The last completed scan held in Core (for re-opening the results view).
@@ -311,7 +342,6 @@ pub fn plan_fix(scan: &CareScanReport, request: &CareFixRequest, is_admin: bool)
     let by_category: HashMap<CareCategoryId, &CareCategoryScan> =
         scan.categories.iter().map(|c| (c.category, c)).collect();
     let mut wanted: BTreeMap<usize, (CareCategoryId, Vec<String>)> = BTreeMap::new();
-    let order = |id: CareCategoryId| CareCategoryId::ALL.iter().position(|c| *c == id).unwrap_or(usize::MAX);
 
     if request.auto {
         for cat in &scan.categories {
@@ -322,7 +352,7 @@ pub fn plan_fix(scan: &CareScanReport, request: &CareFixRequest, is_admin: bool)
                 .map(|i| i.id.clone())
                 .collect();
             if !ids.is_empty() {
-                wanted.insert(order(cat.category), (cat.category, ids));
+                wanted.insert(display_position(cat.category), (cat.category, ids));
             }
         }
     } else {
@@ -345,7 +375,7 @@ pub fn plan_fix(scan: &CareScanReport, request: &CareFixRequest, is_admin: bool)
                         plan.rejected.push(rejected(selection.category, id, "needsAdmin"))
                     }
                     Some(_) => wanted
-                        .entry(order(selection.category))
+                        .entry(display_position(selection.category))
                         .or_insert_with(|| (selection.category, Vec::new()))
                         .1
                         .push(id.clone()),
@@ -409,6 +439,22 @@ fn save_timings(categories: BTreeMap<String, f64>) {
     }
 }
 
+/// Learn only from checks that ran to a real conclusion.
+fn learn_timings(scans: &[CareCategoryScan]) {
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut timings = load_timings();
+    for scan in scans {
+        if matches!(scan.state, CareCategoryState::Skipped | CareCategoryState::Failed | CareCategoryState::Checking) {
+            continue;
+        }
+        let key = scan.category.as_str().to_string();
+        let next = ema(timings.get(&key).copied(), scan.elapsed_ms.max(1) as f64);
+        timings.insert(key, next);
+    }
+    save_timings(timings);
+}
+
 // ---------------------------------------------------------------------------------------------
 // Scan
 // ---------------------------------------------------------------------------------------------
@@ -422,6 +468,8 @@ enum Msg {
 struct Row {
     category: CareCategoryId,
     weight: f64,
+    /// Not waited for, so it has no share in the percent.
+    late: bool,
     status: CareRunStatus,
     state: Option<CareCategoryState>,
     count: u64,
@@ -433,6 +481,7 @@ fn snapshot(phase: CarePhase, rows: &[Row], current: &Option<(CareCategoryId, St
     let now = Instant::now();
     let parts: Vec<(f64, f64)> = rows
         .iter()
+        .filter(|r| !r.late)
         .map(|r| {
             let fraction = match r.status {
                 CareRunStatus::Queued => 0.0,
@@ -494,26 +543,89 @@ fn scan_one(category: &dyn CareCategory, ctx: &CareContext) -> CareCategoryScan 
     scan
 }
 
-/// Engine core with injectable categories (tests use fakes). Returns the report; the caller
-/// owns busy state, history, and persistence.
+fn event_sink(tx: mpsc::Sender<Msg>) -> Arc<dyn Fn(CareEvent) + Send + Sync> {
+    let tx = Mutex::new(tx);
+    Arc::new(move |event| {
+        let _ = tx.lock().unwrap_or_else(|e| e.into_inner()).send(Msg::Event(event));
+    })
+}
+
+/// The checks of a scan that nobody waits for, and the flag that ends them.
+pub(crate) struct LateChecks<'a> {
+    pub categories: &'a [&'static dyn CareCategory],
+    pub stop: Arc<AtomicBool>,
+}
+
+/// Late checks that were still running when their scan returned.
+pub(crate) struct PendingChecks {
+    left: usize,
+    results: mpsc::Receiver<Msg>,
+}
+
+impl Iterator for PendingChecks {
+    type Item = CareCategoryScan;
+
+    /// Waits for the next result.
+    fn next(&mut self) -> Option<CareCategoryScan> {
+        while self.left > 0 {
+            if let Msg::Done(_, scan) = self.results.recv().ok()? {
+                self.left -= 1;
+                return Some(scan);
+            }
+        }
+        None
+    }
+}
+
+fn start_late_check(
+    index: usize,
+    category: &'static dyn CareCategory,
+    is_admin: bool,
+    stop: Arc<AtomicBool>,
+    skip: Arc<AtomicBool>,
+    tx: &mpsc::Sender<Msg>,
+) {
+    let thread_tx = tx.clone();
+    let started = std::thread::Builder::new().name("care-late-check".into()).spawn(move || {
+        let _ = thread_tx.send(Msg::Started(index));
+        let ctx = CareContext::new(is_admin, stop, skip, event_sink(thread_tx.clone()));
+        let _ = thread_tx.send(Msg::Done(index, scan_one(category, &ctx)));
+    });
+    if started.is_err() {
+        let failed = CareCategoryScan::with_state(category.id(), CareCategoryState::Failed, Some("failed"));
+        let _ = tx.send(Msg::Done(index, failed));
+    }
+}
+
+/// Engine core with injectable categories (tests use fakes). Waits for `categories` only; late
+/// checks that are not done by then are `checking` in the report and come out of the returned
+/// [`PendingChecks`]. The caller owns busy state, history, and persistence.
 pub(crate) fn run_scan<E>(
     categories: &[&dyn CareCategory],
+    late: LateChecks<'_>,
     weights: &HashMap<CareCategoryId, f64>,
     is_admin: bool,
     stop: Arc<AtomicBool>,
     skips: &HashMap<CareCategoryId, Arc<AtomicBool>>,
     workers: usize,
     on_event: E,
-) -> CareScanReport
+) -> (CareScanReport, Option<PendingChecks>)
 where
     E: Fn(CareProgress) + Send + Sync,
 {
     let started = Instant::now();
     let started_at_ms = history_now_ms();
+    let skip_flag = |id: CareCategoryId| skips.get(&id).cloned().unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+    // Rows and results: `categories` first, then the late checks.
+    let count = categories.len() + late.categories.len();
     let mut rows: Vec<Row> = categories
         .iter()
-        .map(|c| Row {
+        .copied()
+        .chain(late.categories.iter().map(|c| *c as &dyn CareCategory))
+        .enumerate()
+        .map(|(i, c)| Row {
             category: c.id(),
+            late: i >= categories.len(),
             weight: weights
                 .get(&c.id())
                 .copied()
@@ -530,36 +642,37 @@ where
     let mut order: Vec<usize> = (0..categories.len()).collect();
     order.sort_by(|a, b| rows[*b].weight.total_cmp(&rows[*a].weight).then(a.cmp(b)));
 
-    let mut results: Vec<Option<CareCategoryScan>> = vec![None; categories.len()];
+    let mut results: Vec<Option<CareCategoryScan>> = vec![None; count];
     let next = AtomicUsize::new(0);
     let mut current: Option<(CareCategoryId, String)> = None;
     let mut throttle = Throttle::new(EVENT_INTERVAL);
     on_event(snapshot(CarePhase::Scanning, &rows, &current, started));
 
+    let (tx, rx) = mpsc::channel::<Msg>();
+    for (i, category) in late.categories.iter().enumerate() {
+        let skip = skip_flag(category.id());
+        start_late_check(categories.len() + i, *category, is_admin, late.stop.clone(), skip, &tx);
+    }
     std::thread::scope(|scope| {
-        let (tx, rx) = mpsc::channel::<Msg>();
-        for _ in 0..workers.clamp(1, MAX_WORKERS) {
+        for _ in 0..workers.max(1) {
             let tx = tx.clone();
             let order = &order;
             let next = &next;
+            let skip_flag = &skip_flag;
             let stop = stop.clone();
             scope.spawn(move || loop {
                 let n = next.fetch_add(1, Ordering::SeqCst);
                 let Some(&index) = order.get(n) else { break };
                 let category = categories[index];
                 let id = category.id();
-                let skip = skips.get(&id).cloned().unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+                let skip = skip_flag(id);
                 if stop.load(Ordering::SeqCst) || skip.load(Ordering::SeqCst) {
                     let reason = if stop.load(Ordering::SeqCst) { "stopped" } else { "skipped" };
                     let _ = tx.send(Msg::Done(index, CareCategoryScan::with_state(id, CareCategoryState::Skipped, Some(reason))));
                     continue;
                 }
                 let _ = tx.send(Msg::Started(index));
-                let event_tx = Mutex::new(tx.clone());
-                let sink: Arc<dyn Fn(CareEvent) + Send + Sync> = Arc::new(move |event| {
-                    let _ = event_tx.lock().unwrap_or_else(|e| e.into_inner()).send(Msg::Event(event));
-                });
-                let ctx = CareContext::new(is_admin, stop.clone(), skip, sink);
+                let ctx = CareContext::new(is_admin, stop.clone(), skip, event_sink(tx.clone()));
                 let scan = scan_one(category, &ctx);
                 if tx.send(Msg::Done(index, scan)).is_err() {
                     break;
@@ -568,15 +681,23 @@ where
         }
         drop(tx);
 
-        loop {
+        while rows.iter().any(|r| !r.late && r.status != CareRunStatus::Done) {
             let mut force = false;
+            if stop.load(Ordering::SeqCst) {
+                late.stop.store(true, Ordering::SeqCst);
+            }
             match rx.recv_timeout(EVENT_INTERVAL) {
                 Ok(Msg::Started(i)) => {
                     rows[i].status = CareRunStatus::Running;
                     rows[i].started = Some(Instant::now());
                     force = true;
                 }
-                Ok(Msg::Event(CareEvent::Current { category, text })) => current = Some((category, text)),
+                // The check in the headline stays there until it is done; the others run beside it.
+                Ok(Msg::Event(CareEvent::Current { category, text })) => {
+                    if let Some((_, shown)) = current.as_mut().filter(|(c, _)| *c == category) {
+                        *shown = text;
+                    }
+                }
                 Ok(Msg::Event(CareEvent::Found { category, count })) => {
                     if let Some(row) = rows.iter_mut().find(|r| r.category == category && r.status == CareRunStatus::Running) {
                         row.count = count;
@@ -598,10 +719,10 @@ where
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
             if current.is_none() {
-                // Show the first running category (display order) while it has not reported text.
+                // The first running check (display order), before it has reported any text.
                 current = rows
                     .iter()
-                    .find(|r| r.status == CareRunStatus::Running)
+                    .find(|r| !r.late && r.status == CareRunStatus::Running)
                     .map(|r| (r.category, String::new()));
             }
             if throttle.ready(Instant::now(), force) {
@@ -611,19 +732,48 @@ where
     });
 
     let stopped = stop.load(Ordering::SeqCst);
-    let categories: Vec<CareCategoryScan> = results
+    if stopped {
+        late.stop.store(true, Ordering::SeqCst);
+    }
+    let left = if stopped { 0 } else { results.iter().filter(|r| r.is_none()).count() };
+    let mut categories: Vec<CareCategoryScan> = results
         .into_iter()
-        .zip(categories.iter())
-        .map(|(r, c)| r.unwrap_or_else(|| CareCategoryScan::with_state(c.id(), CareCategoryState::Skipped, Some("stopped"))))
+        .zip(&rows)
+        .map(|(result, row)| {
+            result.unwrap_or_else(|| {
+                if stopped {
+                    CareCategoryScan::with_state(row.category, CareCategoryState::Skipped, Some("stopped"))
+                } else {
+                    CareCategoryScan::with_state(row.category, CareCategoryState::Checking, None)
+                }
+            })
+        })
         .collect();
+    categories.sort_by_key(|c| display_position(c.category));
     on_event(snapshot(CarePhase::Complete, &rows, &None, started));
-    CareScanReport {
+    let report = CareScanReport {
         scan_id: uuid::Uuid::new_v4().to_string(),
         categories,
         is_admin,
         stopped,
         started_at_ms,
         elapsed_ms: started.elapsed().as_millis() as u64,
+    };
+    (report, (left > 0).then_some(PendingChecks { left, results: rx }))
+}
+
+fn display_position(id: CareCategoryId) -> usize {
+    CareCategoryId::ALL.iter().position(|c| *c == id).unwrap_or(usize::MAX)
+}
+
+/// Put a late result into the report it belongs to.
+fn merge_late_result(report: &mut CareScanReport, late: &CareLateResult) {
+    if report.scan_id != late.scan_id {
+        return;
+    }
+    report.elapsed_ms = late.elapsed_ms;
+    if let Some(slot) = report.categories.iter_mut().find(|c| c.category == late.result.category) {
+        *slot = late.result.clone();
     }
 }
 
@@ -635,11 +785,8 @@ fn state_code(state: CareCategoryState) -> &'static str {
         CareCategoryState::NotApplicable => "notApplicable",
         CareCategoryState::Skipped => "skipped",
         CareCategoryState::Failed => "failed",
+        CareCategoryState::Checking => "checking",
     }
-}
-
-fn pool_size() -> usize {
-    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, MAX_WORKERS)
 }
 
 fn selected_categories(selected: &[CareCategoryId]) -> Vec<&'static dyn CareCategory> {
@@ -654,9 +801,11 @@ fn selected_categories(selected: &[CareCategoryId]) -> Vec<&'static dyn CareCate
 }
 
 /// Scan the selected categories (read-only). Display order follows `CareCategoryId::ALL`.
-pub fn scan_care<E>(selected: &[CareCategoryId], on_event: E) -> CoreResult<CareScanReport>
+/// `on_late` gets the result of every check that the returned report lists as `checking`.
+pub fn scan_care<E, L>(selected: &[CareCategoryId], on_event: E, on_late: L) -> CoreResult<CareScanReport>
 where
     E: Fn(CareProgress) + Send + Sync,
+    L: Fn(CareLateResult) + Send + 'static,
 {
     let cats = selected_categories(selected);
     if cats.is_empty() {
@@ -666,27 +815,67 @@ where
     let skips: HashMap<CareCategoryId, Arc<AtomicBool>> =
         cats.iter().map(|c| (c.id(), Arc::new(AtomicBool::new(false)))).collect();
     install_skips(&skips);
+    let late_stop = renew_late_stop();
 
-    let mut timings = load_timings();
+    let timings = load_timings();
     let weights: HashMap<CareCategoryId, f64> = cats
         .iter()
         .filter_map(|c| timings.get(c.id().as_str()).map(|w| (c.id(), *w)))
         .collect();
     let is_admin = pctoolkit_platform::is_user_admin();
-    let report = run_scan(&cats, &weights, is_admin, stop_flag(), &skips, pool_size(), on_event);
+    let (waited, late) = split_late(&cats);
+    let waited: Vec<&dyn CareCategory> = waited.into_iter().map(|c| c as &dyn CareCategory).collect();
+    let checks = LateChecks { categories: &late, stop: late_stop.clone() };
+    let started = Instant::now();
+    let (report, pending) = run_scan(&waited, checks, &weights, is_admin, stop_flag(), &skips, WORKERS, on_event);
 
-    // Learn only from categories that ran to a real conclusion.
-    for scan in &report.categories {
-        if !matches!(scan.state, CareCategoryState::Skipped | CareCategoryState::Failed) {
-            let key = scan.category.as_str().to_string();
-            let next = ema(timings.get(&key).copied(), scan.elapsed_ms.max(1) as f64);
-            timings.insert(key, next);
+    learn_timings(&report.categories);
+    *LAST_SCAN.lock().unwrap_or_else(|e| e.into_inner()) = Some(report.clone());
+    match pending {
+        None => record_scan_history(&report),
+        Some(pending) => {
+            let finished = report.clone();
+            std::thread::Builder::new()
+                .name("care-late-results".into())
+                .spawn(move || deliver_late_results(finished, pending, started, &late_stop, on_late))
+                .map_err(|_| CoreError::OperationFailed("care late results thread".into()))?;
         }
     }
-    save_timings(timings);
-    record_scan_history(&report);
-    *LAST_SCAN.lock().unwrap_or_else(|e| e.into_inner()) = Some(report.clone());
     Ok(report)
+}
+
+/// Checks the scan waits for, and those that may finish later. With nothing else to wait for, the
+/// scan waits for the latter as well: an empty result list would help nobody.
+fn split_late<'a>(cats: &[&'a dyn CareCategory]) -> (Vec<&'a dyn CareCategory>, Vec<&'a dyn CareCategory>) {
+    if cats.iter().all(|c| c.can_finish_later()) {
+        return (cats.to_vec(), Vec::new());
+    }
+    cats.iter().partition(|c| !c.can_finish_later())
+}
+
+/// Hand over each late result, then write the history record of the whole scan.
+fn deliver_late_results<L>(
+    mut report: CareScanReport,
+    pending: PendingChecks,
+    started: Instant,
+    superseded: &AtomicBool,
+    on_late: L,
+) where
+    L: Fn(CareLateResult),
+{
+    for result in pending {
+        learn_timings(std::slice::from_ref(&result));
+        let late =
+            CareLateResult { scan_id: report.scan_id.clone(), result, elapsed_ms: started.elapsed().as_millis() as u64 };
+        merge_late_result(&mut report, &late);
+        if let Some(last) = LAST_SCAN.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            merge_late_result(last, &late);
+        }
+        if !superseded.load(Ordering::SeqCst) {
+            on_late(late);
+        }
+    }
+    record_scan_history(&report);
 }
 
 fn record_scan_history(report: &CareScanReport) {
@@ -802,6 +991,7 @@ where
         .iter()
         .map(|(c, ids)| Row {
             category: *c,
+            late: false,
             // Rough expected fix time; only used to interpolate the running row.
             weight: 500.0 + 50.0 * ids.len() as f64,
             status: CareRunStatus::Queued,

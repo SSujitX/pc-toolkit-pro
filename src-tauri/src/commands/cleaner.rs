@@ -11,6 +11,8 @@ use crate::commands::error::{run_blocking, CommandResult};
 use crate::events;
 
 pub const DEEP_CLEANUP_PROGRESS: &str = "deep-cleanup-progress";
+/// The size of one item whose tool answered after the scan had returned.
+pub const DEEP_CLEANUP_LATE_RESULT: &str = "deep-cleanup-late-result";
 
 #[tauri::command]
 pub async fn scan_cleanup_candidates(app: AppHandle) -> CommandResult<CleanupScan> {
@@ -38,9 +40,11 @@ pub async fn execute_cleanup(
 #[tauri::command]
 pub async fn scan_deep_cleanup(app: AppHandle) -> CommandResult<DeepCleanupScan> {
     run_blocking("scan_deep_cleanup", move || {
-        scan_deep_cleanup_with_progress(|progress| {
-            events::emit(&app, DEEP_CLEANUP_PROGRESS, progress);
-        })
+        let late_app = app.clone();
+        scan_deep_cleanup_with_progress(
+            |progress| events::emit(&app, DEEP_CLEANUP_PROGRESS, progress),
+            Box::new(move |late| events::emit(&late_app, DEEP_CLEANUP_LATE_RESULT, late)),
+        )
     })
     .await
 }

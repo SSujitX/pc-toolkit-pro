@@ -52,7 +52,7 @@ It is built with **Tauri 2, Vue 3 and Rust**, so there is no Electron runtime. U
 <table>
   <tr>
     <td width="50%" valign="top">
-      <a href="images/screenshot7.png"><img src="images/screenshot7.png" alt="PC Toolkit Pro Input Lock with its shortcut and word" /></a>
+      <a href="images/screenshot7.png"><img src="images/screenshot7.png" alt="PC Toolkit Pro Input Lock with its keyboard, mouse and shortcut settings" /></a>
       <br /><sub><b>Input Lock.</b> Blocks the keyboard and mouse while programs keep running.</sub>
     </td>
     <td width="50%" valign="top">
@@ -124,7 +124,7 @@ It is built with **Tauri 2, Vue 3 and Rust**, so there is no Electron runtime. U
 
 | Page | What you get |
 | --- | --- |
-| **Cleaner** | Deletes temporary files, Prefetch and the Recycle Bin after you confirm, with progress and cancel. Shows how full the Windows drive is. Works without administrator rights; files it may not touch are skipped. |
+| **Cleaner** | Deletes temporary files, Prefetch and the Recycle Bin after you confirm, with progress and cancel. Runs Windows' own Disk Cleanup steps with one click and leaves your Downloads folder alone. Shows how full the Windows drive is. Works without administrator rights; files it may not touch are skipped. |
 | **Deep Cleanup** | About 90 cleanup rules for Windows, apps, browsers and developer tools, plus project build output (`node_modules`, `target`, `bin`/`obj`, Unity, Unreal and more), Docker build cache, Conda, unused Rust toolchains and local AI models. Projects you changed in the last 7 days are never selected. Links, junctions and OneDrive placeholders are never followed. |
 | **PC Care** | Eleven checks in one scan: privacy traces, junk, broken shortcuts, registry leftovers, startup programs, security settings, antivirus and firewall, Windows Update, outdated programs (winget), disk health and disk optimization. Only safe items are selected for you, and settings and registry fixes can be undone. |
 | **Startup manager** | Registry entries, Startup folders, logon tasks, services and Store apps in one list. Turn them on or off the way Task Manager does, start them later, and see what slows down the start according to Windows' own boot log. |

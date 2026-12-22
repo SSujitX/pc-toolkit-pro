@@ -21,6 +21,17 @@ pub fn hide_console(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
+/// Lets the calling thread run only when the rest of the app does not need the processor, so a
+/// long scan never makes the window stutter. Its disk access is not slowed down.
+pub fn lower_thread_priority() {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
+        // Only a hint: a scan at normal priority is still correct.
+        let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunningProcessGroup {

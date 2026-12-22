@@ -15,7 +15,7 @@
 //!   toolchains are special kinds declared in `rules/deep_cleanup/special.toml`.
 //! - `DeepCleanupProvider` for dynamic rule sources: project build artifacts
 //!   (`projects`) and AI model stores (`ai_provider`). Providers reuse the safe
-//!   walk primitives in `walk` (`measure_directory` / `clean_directory`).
+//!   walk primitives in `walk` (`measure_all` / `clean_directory`).
 
 mod ai_provider;
 mod catalog;
@@ -28,6 +28,7 @@ pub mod safety;
 mod scan;
 mod scope;
 mod special;
+pub(crate) use special::purge_on_worker;
 pub mod walk;
 
 use serde::{Deserialize, Serialize};
@@ -41,7 +42,7 @@ pub use provider::{DeepCleanupProvider, ProviderContext};
 pub use safety::{RootPolicy, RootRefusal, SafetyContext};
 pub use scope::{list_deep_cleanup_drives, set_deep_cleanup_project_drives, DeepCleanupDrive};
 pub use special::SpecialKind;
-pub use walk::{clean_directory, measure_directory, CleanMode, CleanTally, MeasureTally};
+pub use walk::{clean_directory, CleanMode, CleanTally, MeasureTally};
 
 /// Category shown in the Deep Cleanup sidebar. Order here is display order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -120,6 +121,8 @@ pub enum DeepCleanupScanReason {
     HandlerMissing,
     /// The measurement did not finish within its time budget.
     TimedOut,
+    /// Still being measured; the result follows as a [`DeepCleanupLateResult`].
+    Measuring,
     /// The tool or handler failed or returned output we could not trust.
     Failed,
     /// Project discovery stopped at a depth / entry / time limit; more projects may exist.
@@ -210,11 +213,24 @@ pub struct DeepCleanupRuleResult {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeepCleanupScan {
+    /// Identifies this scan in its late results.
+    pub scan_id: u64,
     pub rules: Vec<DeepCleanupRuleResult>,
     /// Groups that have at least one rule (catalog or provider), in display order.
     pub groups: Vec<DeepCleanupGroup>,
     pub is_admin: bool,
 }
+
+/// The size of an item a slow tool was still measuring when its scan ended.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeepCleanupLateResult {
+    pub scan_id: u64,
+    pub rule: DeepCleanupRuleResult,
+}
+
+/// Receives late results on a background thread.
+pub type LateResultFn = Box<dyn Fn(DeepCleanupLateResult) + Send>;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -295,13 +311,14 @@ pub struct DeepCleanupResult {
     pub log: Vec<String>,
 }
 
-/// Scan every catalog rule and provider. Shares the cleaner busy/cancel flags.
-pub fn scan_deep_cleanup_with_progress<F>(on_progress: F) -> CoreResult<DeepCleanupScan>
+/// Scan every catalog rule and provider. Shares the cleaner busy/cancel flags. Tools that answer
+/// after the scan has returned are reported through `on_late`, until the next operation starts.
+pub fn scan_deep_cleanup_with_progress<F>(on_progress: F, on_late: LateResultFn) -> CoreResult<DeepCleanupScan>
 where
     F: FnMut(DeepCleanupProgress),
 {
     let _busy = acquire_busy()?;
-    let result = scan::run(on_progress);
+    let result = scan::run(on_progress, Some(on_late));
     result
 }
 
@@ -312,7 +329,7 @@ where
     F: FnMut(DeepCleanupProgress),
 {
     let _busy = acquire_busy()?;
-    let result = scan::run_filtered(Some(groups), on_progress);
+    let result = scan::run_filtered(Some(groups), on_progress, None);
     result
 }
 

@@ -17,7 +17,7 @@ export type DeepCleanupRuleStatus =
   | 'notApplicable'
   | 'limited'
   | 'requiresClose'
-  /** Target exists but its size is unknown (needs admin / timed out); see `reason`. */
+  /** Target exists but its size is unknown (needs admin, still measuring, timed out); see `reason`. */
   | 'unmeasured';
 
 /** Typed reason on a scan result (`DeepCleanupScanReason`). */
@@ -27,6 +27,8 @@ export type DeepCleanupScanReason =
   | 'daemonUnavailable'
   | 'handlerMissing'
   | 'timedOut'
+  /** A slow tool is still at it; a `DeepCleanupLateResult` follows. */
+  | 'measuring'
   | 'failed'
   | 'discoveryLimited';
 
@@ -54,9 +56,8 @@ export interface DeepCleanupProgress {
   elapsedMs: number;
   /** Locale key of the active rule, or a phase marker. */
   message: string;
-  /** Rules finished. */
+  /** Work done so far, out of `total`. */
   current?: number;
-  /** Rules in this run. */
   total?: number;
   ruleId?: string | null;
 }
@@ -96,6 +97,12 @@ export interface DeepCleanupRule {
   /** Project changed in the last 7 days; never preselected. */
   active?: boolean;
   reason?: DeepCleanupScanReason;
+}
+
+/** One item whose tool answered after the scan had returned. */
+export interface DeepCleanupLateResult {
+  scanId: number;
+  rule: DeepCleanupRule;
 }
 
 type Translate = (key: string, named?: Record<string, unknown>) => string;
@@ -203,6 +210,8 @@ export function closeAppGroupsForRules(
 }
 
 export interface DeepCleanupScan {
+  /** Matches the late results of this scan. */
+  scanId: number;
   rules: DeepCleanupRule[];
   /** Groups that can hold rules on this build, in display order. */
   groups: DeepCleanupGroup[];

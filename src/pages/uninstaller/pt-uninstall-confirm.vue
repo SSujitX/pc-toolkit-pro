@@ -256,7 +256,7 @@ function onForce() {
 .options {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 14px;
   padding-bottom: 14px;
 }
 .options label {
@@ -279,7 +279,7 @@ function onForce() {
 .related p,
 .force {
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--text-small);
   line-height: 1.5;
 }
 .related {
@@ -291,7 +291,7 @@ function onForce() {
   align-items: center;
   gap: 10px;
   margin: 0 0 4px;
-  font-size: 0.9375rem;
+  font-size: var(--text-section);
 }
 .related h3 .pt-figure {
   margin-left: auto;
@@ -302,7 +302,7 @@ function onForce() {
 .related .pt-path {
   min-width: 0;
   flex: 1;
-  font-size: 0.75rem;
+  font-size: var(--text-small);
 }
 .related p {
   margin: 4px 0 0;

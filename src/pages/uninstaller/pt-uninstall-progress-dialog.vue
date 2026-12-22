@@ -317,7 +317,7 @@ const hint = computed(() => {
 .head h2 {
   margin: 0;
   overflow: hidden;
-  font-size: 1.1875rem;
+  font-size: var(--text-lead);
   line-height: 1.25;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -325,7 +325,7 @@ const hint = computed(() => {
 .head p {
   margin: 2px 0 0;
   color: var(--muted-foreground);
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
 }
 .working {
   --spinner-size: 46px;
@@ -350,7 +350,7 @@ const hint = computed(() => {
   padding-top: 7px;
   border-top: 5px solid var(--cell-empty);
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--text-small);
 }
 .steps li[data-state='done'] {
   border-top-color: var(--primary);
@@ -380,7 +380,7 @@ const hint = computed(() => {
 .source .pt-path {
   min-width: 0;
   flex: 0 1 auto;
-  font-size: 0.75rem;
+  font-size: var(--text-small);
 }
 .bar {
   display: flex;
@@ -393,7 +393,7 @@ const hint = computed(() => {
 }
 .bar strong {
   min-width: 40px;
-  font-size: 1rem;
+  font-size: var(--text-section);
   text-align: right;
 }
 .stats {
@@ -403,11 +403,11 @@ const hint = computed(() => {
 }
 .stats dt {
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--text-small);
 }
 .stats dd {
   margin: 0;
-  font-size: 1.0625rem;
+  font-size: var(--text-section);
 }
 .areas {
   display: grid;
@@ -434,7 +434,7 @@ const hint = computed(() => {
   width: 16px;
   flex: none;
   place-items: center;
-  color: var(--primary);
+  color: var(--primary-ink);
 }
 .block {
   width: 8px;
@@ -458,18 +458,18 @@ const hint = computed(() => {
 }
 .log .pt-path {
   min-width: 0;
-  font-size: 0.75rem;
+  font-size: var(--text-small);
 }
 .log li > span:last-child {
   flex: none;
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--text-small);
 }
 .log li[data-tone='warn'] > span:last-child {
   color: var(--reclaim-ink);
 }
 .log li[data-tone='bad'] > span:last-child {
-  color: var(--destructive);
+  color: var(--destructive-ink);
 }
 .log-enter-active,
 .log-move {

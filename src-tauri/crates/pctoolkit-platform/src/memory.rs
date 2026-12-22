@@ -4,6 +4,8 @@
 //! observed behavior of similar tools. Does **not** copy GPL source.
 //! Areas that lack privilege or OS support are skipped with an honest outcome.
 
+use std::time::Instant;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{PlatformError, PlatformResult};
@@ -87,6 +89,65 @@ pub struct AreaOutcome {
     pub status: AreaStatus,
     /// Stable codes: skippedNeedAdmin | skippedUnsupportedOs | failed | cancelled
     pub detail: Option<String>,
+    /// How long this area took. Areas can overlap, so the sum may exceed the whole run.
+    #[serde(default)]
+    pub elapsed_ms: u64,
+}
+
+/// Areas that only write to the drive and need nothing from the other steps. They run next to the
+/// memory-list steps, which have to keep their order.
+const INDEPENDENT_AREAS: [MemoryArea; 2] = [MemoryArea::RegistryCache, MemoryArea::ModifiedFileCache];
+
+/// Runs every area of `ordered` with `run` and returns the outcomes in the same order. `run` gives
+/// the status and its code. A cancel takes effect before the next step; a step that already
+/// started finishes and reports what it did.
+fn run_areas(
+    ordered: &[MemoryArea],
+    run: &(dyn Fn(MemoryArea) -> (AreaStatus, Option<String>) + Sync),
+    on_progress: &mut dyn FnMut(usize, usize, MemoryArea),
+    should_cancel: &mut dyn FnMut() -> bool,
+) -> Vec<AreaOutcome> {
+    let timed = |area: MemoryArea| {
+        let started = Instant::now();
+        let (status, detail) = run(area);
+        AreaOutcome { id: area, status, detail, elapsed_ms: started.elapsed().as_millis() as u64 }
+    };
+    let cancelled = |area: MemoryArea| AreaOutcome {
+        id: area,
+        status: AreaStatus::Skipped,
+        detail: Some("cancelled".into()),
+        elapsed_ms: 0,
+    };
+    if should_cancel() {
+        return ordered.iter().copied().map(cancelled).collect();
+    }
+    let total = ordered.len();
+    let mut step = 0;
+    let mut outcomes = Vec::with_capacity(total);
+    std::thread::scope(|scope| {
+        let independent: Vec<_> = ordered
+            .iter()
+            .copied()
+            .filter(|area| INDEPENDENT_AREAS.contains(area))
+            .map(|area| (area, scope.spawn(move || timed(area))))
+            .collect();
+        for area in ordered.iter().copied().filter(|area| !INDEPENDENT_AREAS.contains(area)) {
+            if should_cancel() {
+                outcomes.push(cancelled(area));
+                continue;
+            }
+            step += 1;
+            on_progress(step, total, area);
+            outcomes.push(timed(area));
+        }
+        for (area, running) in independent {
+            step += 1;
+            on_progress(step, total, area);
+            outcomes.push(running.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)));
+        }
+    });
+    outcomes.sort_by_key(|outcome| ordered.iter().position(|area| *area == outcome.id));
+    outcomes
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -296,30 +357,8 @@ mod windows_impl {
         trim_current_working_set();
 
         let ordered = ordered_areas(areas);
-        let total = ordered.len();
-        let mut outcomes = Vec::with_capacity(total);
-
-        for (index, area) in ordered.iter().copied().enumerate() {
-            if should_cancel() {
-                outcomes.push(AreaOutcome {
-                    id: area,
-                    status: AreaStatus::Skipped,
-                    detail: Some("cancelled".into()),
-                });
-                for rest in ordered.iter().skip(index + 1).copied() {
-                    outcomes.push(AreaOutcome {
-                        id: rest,
-                        status: AreaStatus::Skipped,
-                        detail: Some("cancelled".into()),
-                    });
-                }
-                break;
-            }
-
-            on_progress(index + 1, total, area);
-            let outcome = run_area(area, profile_ok, quota_ok);
-            outcomes.push(outcome);
-        }
+        let outcomes =
+            run_areas(&ordered, &|area| run_area(area, profile_ok, quota_ok), on_progress, should_cancel);
 
         // Brief settle so free-RAM delta is measurable.
         std::thread::sleep(std::time::Duration::from_millis(400));
@@ -335,7 +374,7 @@ mod windows_impl {
         })
     }
 
-    fn run_area(area: MemoryArea, profile_ok: bool, quota_ok: bool) -> AreaOutcome {
+    fn run_area(area: MemoryArea, profile_ok: bool, quota_ok: bool) -> (AreaStatus, Option<String>) {
         let result = match area {
             MemoryArea::WorkingSet => {
                 if profile_ok {
@@ -385,23 +424,11 @@ mod windows_impl {
         };
 
         match result {
-            Ok(()) => AreaOutcome {
-                id: area,
-                status: AreaStatus::Ok,
-                detail: None,
-            },
+            Ok(()) => (AreaStatus::Ok, None),
             Err(code) if code == "skippedNeedAdmin" || code == "skippedUnsupportedOs" => {
-                AreaOutcome {
-                    id: area,
-                    status: AreaStatus::Skipped,
-                    detail: Some(code.into()),
-                }
+                (AreaStatus::Skipped, Some(code.into()))
             }
-            Err(code) => AreaOutcome {
-                id: area,
-                status: AreaStatus::Failed,
-                detail: Some(code.into()),
-            },
+            Err(code) => (AreaStatus::Failed, Some(code.into())),
         }
     }
 
@@ -490,58 +517,67 @@ mod windows_impl {
     /// for this; a read-only handle is rejected with access denied. Removable, network, and optical
     /// drives are skipped. No undocumented FSCTL codes are sent.
     fn optimize_modified_file_cache() -> Result<(), &'static str> {
-        use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, GENERIC_WRITE};
         use windows::Win32::Storage::FileSystem::GetDriveTypeW;
         const DRIVE_FIXED: u32 = 3;
 
-        let mut flushed = 0usize;
-        let mut denied = 0usize;
-        let mut tried = 0usize;
-        for letter in b'A'..=b'Z' {
-            let root: Vec<u16> = format!("{}:\\", letter as char)
-                .encode_utf16()
-                .chain(std::iter::once(0))
-                .collect();
-            if unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) } != DRIVE_FIXED {
-                continue;
-            }
-            let volume: Vec<u16> = format!("\\\\.\\{}:", letter as char)
-                .encode_utf16()
-                .chain(std::iter::once(0))
-                .collect();
-            tried += 1;
-            unsafe {
-                let handle = match CreateFileW(
-                    PCWSTR(volume.as_ptr()),
-                    GENERIC_READ.0 | GENERIC_WRITE.0,
-                    FILE_SHARE_READ | FILE_SHARE_WRITE,
-                    None,
-                    OPEN_EXISTING,
-                    FILE_FLAG_NO_BUFFERING,
-                    None,
-                ) {
-                    Ok(h) if !h.is_invalid() => h,
-                    _ => {
-                        if GetLastError() == ERROR_ACCESS_DENIED {
-                            denied += 1;
-                        }
-                        continue;
-                    }
-                };
-                match FlushFileBuffers(handle) {
-                    Ok(()) => flushed += 1,
-                    Err(_) if GetLastError() == ERROR_ACCESS_DENIED => denied += 1,
-                    Err(_) => {}
-                }
-                let _ = CloseHandle(handle);
-            }
-        }
+        let volumes: Vec<char> = ('A'..='Z')
+            .filter(|letter| {
+                let root: Vec<u16> = format!("{letter}:\\").encode_utf16().chain(std::iter::once(0)).collect();
+                unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) == DRIVE_FIXED }
+            })
+            .collect();
+        // One slow drive must not hold up the others.
+        let results: Vec<FlushResult> = std::thread::scope(|scope| {
+            let running: Vec<_> = volumes.iter().map(|letter| scope.spawn(move || flush_volume(*letter))).collect();
+            running.into_iter().map(|flush| flush.join().unwrap_or(FlushResult::Failed)).collect()
+        });
+        let count = |wanted: FlushResult| results.iter().filter(|result| **result == wanted).count();
+        let (tried, flushed, denied) = (results.len(), count(FlushResult::Flushed), count(FlushResult::Denied));
         if flushed > 0 {
             Ok(())
         } else if tried > 0 && denied == tried {
             Err("skippedNeedAdmin")
         } else {
             Err("failed")
+        }
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum FlushResult {
+        Flushed,
+        Denied,
+        Failed,
+    }
+
+    fn flush_volume(letter: char) -> FlushResult {
+        use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, GENERIC_WRITE};
+        let volume: Vec<u16> = format!("\\\\.\\{letter}:").encode_utf16().chain(std::iter::once(0)).collect();
+        let failure = |code: WIN32_ERROR| {
+            if code == ERROR_ACCESS_DENIED {
+                FlushResult::Denied
+            } else {
+                FlushResult::Failed
+            }
+        };
+        unsafe {
+            let handle = match CreateFileW(
+                PCWSTR(volume.as_ptr()),
+                GENERIC_READ.0 | GENERIC_WRITE.0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAG_NO_BUFFERING,
+                None,
+            ) {
+                Ok(handle) if !handle.is_invalid() => handle,
+                _ => return failure(GetLastError()),
+            };
+            let result = match FlushFileBuffers(handle) {
+                Ok(()) => FlushResult::Flushed,
+                Err(_) => failure(GetLastError()),
+            };
+            let _ = CloseHandle(handle);
+            result
         }
     }
 
@@ -613,6 +649,61 @@ mod tests {
                 MemoryArea::RegistryCache,
             ]
         );
+    }
+
+    #[test]
+    fn independent_areas_overlap_and_outcomes_keep_their_order() {
+        use std::sync::Barrier;
+        // Both sides wait for each other: this only finishes when they really run together.
+        let together = Barrier::new(2);
+        let steps = std::sync::Mutex::new(Vec::new());
+        let ordered = ordered_areas(&[
+            MemoryArea::ModifiedFileCache,
+            MemoryArea::WorkingSet,
+            MemoryArea::StandbyList,
+            MemoryArea::CombinedPageList,
+        ]);
+        let mut progress = Vec::new();
+        let outcomes = run_areas(
+            &ordered,
+            &|area| {
+                if matches!(area, MemoryArea::ModifiedFileCache | MemoryArea::WorkingSet) {
+                    together.wait();
+                }
+                if area != MemoryArea::ModifiedFileCache {
+                    steps.lock().unwrap().push(area);
+                }
+                (AreaStatus::Ok, None)
+            },
+            &mut |step, total, area| progress.push((step, total, area)),
+            &mut || false,
+        );
+        assert_eq!(outcomes.iter().map(|o| o.id).collect::<Vec<_>>(), ordered);
+        assert_eq!(steps.into_inner().unwrap(), ordered[..3]);
+        assert_eq!(progress.iter().map(|p| p.0).collect::<Vec<_>>(), [1, 2, 3, 4]);
+        assert!(progress.iter().all(|p| p.1 == 4));
+        assert_eq!(progress[3].2, MemoryArea::ModifiedFileCache);
+    }
+
+    #[test]
+    fn cancelling_keeps_what_already_ran() {
+        let ordered = ordered_areas(&[MemoryArea::WorkingSet, MemoryArea::StandbyList, MemoryArea::RegistryCache]);
+        let run = |_: MemoryArea| (AreaStatus::Ok, None);
+        let statuses = |outcomes: Vec<AreaOutcome>| {
+            outcomes.into_iter().map(|o| (o.status, o.detail)).collect::<Vec<_>>()
+        };
+        let skipped = (AreaStatus::Skipped, Some("cancelled".to_string()));
+
+        let mut asked = 0;
+        let mut after_first = || {
+            asked += 1;
+            asked > 2
+        };
+        let outcomes = run_areas(&ordered, &run, &mut |_, _, _| {}, &mut after_first);
+        assert_eq!(statuses(outcomes), [(AreaStatus::Ok, None), skipped.clone(), (AreaStatus::Ok, None)]);
+
+        let outcomes = run_areas(&ordered, &run, &mut |_, _, _| {}, &mut || true);
+        assert_eq!(statuses(outcomes), [skipped.clone(), skipped.clone(), skipped]);
     }
 
     #[cfg(windows)]

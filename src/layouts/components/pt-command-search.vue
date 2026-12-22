@@ -386,7 +386,7 @@ onBeforeUnmount(() => releaseFocus?.());
   background: transparent;
   color: var(--foreground);
   font: inherit;
-  font-size: 1rem;
+  font-size: var(--text-section);
 }
 .search-input::placeholder {
   color: var(--muted-foreground);
@@ -400,7 +400,7 @@ onBeforeUnmount(() => releaseFocus?.());
 .group-label {
   padding: 10px 16px 4px;
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--text-small);
 }
 .option {
   display: flex;
@@ -426,14 +426,14 @@ onBeforeUnmount(() => releaseFocus?.());
   overflow: hidden;
   min-width: 0;
   flex: 1;
-  font-size: 0.875rem;
+  font-size: var(--text-body);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .option-hint {
   flex: none;
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--text-small);
 }
 .option.active .option-icon,
 .option.active .option-hint {
@@ -443,7 +443,7 @@ onBeforeUnmount(() => releaseFocus?.());
   margin: 0;
   padding: 28px 16px;
   color: var(--muted-foreground);
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
   text-align: center;
 }
 </style>

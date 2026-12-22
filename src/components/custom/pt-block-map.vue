@@ -52,7 +52,7 @@ const cells = computed(() => {
   transition: background-color 260ms ease;
 }
 .block-map span[data-kind='used'] {
-  background: var(--primary);
+  background: var(--data);
 }
 .block-map span[data-kind='reclaim'] {
   background: var(--reclaim);

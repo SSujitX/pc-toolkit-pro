@@ -17,12 +17,14 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
 use std::io::ErrorKind;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::SystemTime;
 
 use super::matcher::{FileFacts, MatcherSpec};
-use super::safety::{is_link_like, path_key, validate_root, RootPolicy, RootRefusal, SafetyContext};
+use crate::folder_tree::{read_folder, run_tree};
+use super::safety::{is_link_like, is_link_like_attributes, path_key, validate_root, RootPolicy, RootRefusal, SafetyContext};
 use crate::cleaner::CANCELLED;
 
 /// Per-rule safety limit on visited entries. Hitting it marks the rule `limited`.
@@ -115,11 +117,11 @@ fn file_matches(
     matcher: &MatcherSpec,
     name_lower: &str,
     rel_dirs: &[String],
-    meta: &fs::Metadata,
+    modified: Option<SystemTime>,
     now: SystemTime,
 ) -> bool {
     let age = if matcher.uses_age() {
-        meta.modified().ok().and_then(|m| now.duration_since(m).ok())
+        modified.and_then(|m| now.duration_since(m).ok())
     } else {
         None
     };
@@ -135,57 +137,138 @@ fn may_descend(matcher: &MatcherSpec, depth: u32) -> bool {
     depth < MAX_WALK_DEPTH && matcher.max_depth.is_none_or(|max| depth < max)
 }
 
-/// Measure matching files under `root` (already validated). `budget` caps visited entries.
-pub(crate) fn measure_root(
-    root: &Path,
-    spec: &WalkSpec<'_>,
-    budget: u64,
-    now: SystemTime,
-    on_file: &mut dyn FnMut(&Path, u64),
-) -> MeasureTally {
-    let mut tally = MeasureTally::default();
-    let track_rel = spec.matcher.uses_path_segments();
-    let mut stack: Vec<(PathBuf, u32, Vec<String>)> = vec![(root.to_path_buf(), 0, Vec::new())];
-    while let Some((dir, depth, rel)) = stack.pop() {
-        if cancelled() {
-            tally.cancelled = true;
-            break;
-        }
-        let Ok(read) = fs::read_dir(&dir) else {
-            continue; // Denied or vanished: skip and continue.
-        };
-        for entry in read.flatten() {
-            if tally.entries >= budget {
-                tally.limited = true;
-                return tally;
-            }
-            tally.entries += 1;
-            let Ok(meta) = entry.metadata() else {
-                continue;
-            };
-            if is_link_like(&meta) {
-                continue;
-            }
-            let name = lower_name(&entry.file_name());
-            if meta.is_dir() {
-                let path = entry.path();
-                if may_descend(spec.matcher, depth) && !spec.excluded.contains(&path_key(&path)) {
-                    let mut child_rel = Vec::new();
-                    if track_rel {
-                        child_rel = rel.clone();
-                        child_rel.push(name);
-                    }
-                    stack.push((path, depth + 1, child_rel));
-                }
-            } else if meta.is_file() && file_matches(spec.matcher, &name, &rel, &meta, now) {
-                let len = meta.len();
-                tally.bytes += len;
-                tally.files += 1;
-                on_file(&entry.path(), len);
-            }
+/// One size measurement: which files count under which roots (already validated), and the
+/// totals so far. Many of them are measured together by [`measure_all`].
+pub(crate) struct Measure<'a> {
+    spec: WalkSpec<'a>,
+    roots: Vec<PathBuf>,
+    /// The matcher accepts every file, so file names do not have to be looked at.
+    match_all: bool,
+    track_rel: bool,
+    bytes: AtomicU64,
+    files: AtomicU64,
+    entries: AtomicU64,
+    limited: AtomicBool,
+    /// Folders that are queued or being read; the measurement is done at zero.
+    pending: AtomicUsize,
+}
+
+impl<'a> Measure<'a> {
+    pub fn new(spec: WalkSpec<'a>, roots: Vec<PathBuf>) -> Self {
+        Self {
+            match_all: spec.matcher.is_match_all(),
+            track_rel: spec.matcher.uses_path_segments(),
+            pending: AtomicUsize::new(roots.len()),
+            spec,
+            roots,
+            bytes: AtomicU64::new(0),
+            files: AtomicU64::new(0),
+            entries: AtomicU64::new(0),
+            limited: AtomicBool::new(false),
         }
     }
-    tally
+
+    pub fn tally(&self) -> MeasureTally {
+        MeasureTally {
+            bytes: self.bytes.load(Ordering::Relaxed),
+            files: self.files.load(Ordering::Relaxed),
+            entries: self.entries.load(Ordering::Relaxed),
+            limited: self.limited.load(Ordering::Relaxed),
+            cancelled: cancelled(),
+        }
+    }
+}
+
+/// A folder to read for the measurement with index `measure`.
+struct Folder {
+    measure: usize,
+    path: PathBuf,
+    depth: u32,
+    rel: Vec<String>,
+}
+
+/// Reads one folder: adds its files to the totals and queues its subfolders. Returns what this
+/// folder itself contributed (files, bytes).
+fn measure_folder(m: &Measure<'_>, folder: &Folder, budget: u64, now: SystemTime, next: &mut Vec<Folder>) -> (u64, u64) {
+    let (mut files, mut bytes, mut entries) = (0u64, 0u64, 0u64);
+    if cancelled() || m.limited.load(Ordering::Relaxed) {
+        return (0, 0);
+    }
+    let visited = m.entries.load(Ordering::Relaxed);
+    let matcher = m.spec.matcher;
+    // Denied or vanished folders are skipped; everything else is still counted.
+    let _ = read_folder(&folder.path, |entry| {
+        if visited + entries >= budget {
+            m.limited.store(true, Ordering::Relaxed);
+            return ControlFlow::Break(());
+        }
+        entries += 1;
+        if entries % 1024 == 0 && cancelled() {
+            return ControlFlow::Break(());
+        }
+        if is_link_like_attributes(entry.attributes) {
+            return ControlFlow::Continue(());
+        }
+        if entry.is_dir {
+            if !may_descend(matcher, folder.depth) {
+                return ControlFlow::Continue(());
+            }
+            let name = entry.name();
+            let path = folder.path.join(&name);
+            if !m.spec.excluded.is_empty() && m.spec.excluded.contains(&path_key(&path)) {
+                return ControlFlow::Continue(());
+            }
+            let mut rel = Vec::new();
+            if m.track_rel {
+                rel.clone_from(&folder.rel);
+                rel.push(lower_name(&name));
+            }
+            next.push(Folder { measure: folder.measure, path, depth: folder.depth + 1, rel });
+        } else if m.match_all || file_matches(matcher, &lower_name(&entry.name()), &folder.rel, entry.modified, now) {
+            files += 1;
+            bytes += entry.len;
+        }
+        ControlFlow::Continue(())
+    });
+    m.entries.fetch_add(entries, Ordering::Relaxed);
+    m.files.fetch_add(files, Ordering::Relaxed);
+    m.bytes.fetch_add(bytes, Ordering::Relaxed);
+    (files, bytes)
+}
+
+/// Callbacks of [`measure_all`]; they run on the worker threads.
+pub(crate) struct MeasureEvents<'a> {
+    /// A folder was read: measurement index, folder, files and bytes found directly in it.
+    pub on_folder: &'a (dyn Fn(usize, &Path, u64, u64) + Sync),
+    /// The measurement with this index is complete.
+    pub on_done: &'a (dyn Fn(usize) + Sync),
+}
+
+/// Measures everything at once, folder by folder, so one huge root does not leave the other
+/// threads without work. `budget` caps the visited entries of each measurement.
+pub(crate) fn measure_all(measures: &[Measure<'_>], budget: u64, now: SystemTime, events: &MeasureEvents<'_>) {
+    let mut seeds = Vec::new();
+    for (index, measure) in measures.iter().enumerate() {
+        if measure.roots.is_empty() {
+            (events.on_done)(index);
+        }
+        seeds.extend(measure.roots.iter().map(|root| Folder {
+            measure: index,
+            path: root.clone(),
+            depth: 0,
+            rel: Vec::new(),
+        }));
+    }
+    run_tree(seeds, &|folder: Folder, next| {
+        let measure = &measures[folder.measure];
+        let queued = next.len();
+        let (files, bytes) = measure_folder(measure, &folder, budget, now, next);
+        (events.on_folder)(folder.measure, &folder.path, files, bytes);
+        measure.pending.fetch_add(next.len() - queued, Ordering::AcqRel);
+        if measure.pending.fetch_sub(1, Ordering::AcqRel) == 1 {
+            (events.on_done)(folder.measure);
+        }
+    });
 }
 
 enum FileOutcome {
@@ -216,7 +299,7 @@ fn delete_file_checked(
         Ok(meta) => meta,
         Err(e) => return classify_error(&e),
     };
-    if is_link_like(&meta) || !meta.is_file() || !file_matches(matcher, name_lower, rel_dirs, &meta, now) {
+    if is_link_like(&meta) || !meta.is_file() || !file_matches(matcher, name_lower, rel_dirs, meta.modified().ok(), now) {
         return FileOutcome::Skipped;
     }
     let len = meta.len();
@@ -297,7 +380,7 @@ impl CleanRun<'_, '_> {
                     }
                 }
             } else if meta.is_file() {
-                if !file_matches(self.spec.matcher, &name, rel, &meta, self.now) {
+                if !file_matches(self.spec.matcher, &name, rel, meta.modified().ok(), self.now) {
                     continue;
                 }
                 match delete_file_checked(&path, self.spec.matcher, &name, rel, self.now) {
@@ -349,20 +432,6 @@ pub(crate) fn clean_root(
     tally
 }
 
-/// Provider helper: validate `root` with `policy`, then measure every file under it.
-pub fn measure_directory(
-    root: &Path,
-    safety: &SafetyContext,
-    policy: RootPolicy,
-    on_file: &mut dyn FnMut(&Path, u64),
-) -> Result<MeasureTally, RootRefusal> {
-    validate_root(root, safety, policy)?;
-    let matcher = MatcherSpec::default();
-    let excluded = HashSet::new();
-    let spec = WalkSpec { matcher: &matcher, excluded: &excluded };
-    Ok(measure_root(root, &spec, MAX_ENTRIES_PER_RULE, SystemTime::now(), on_file))
-}
-
 /// Provider helper: re-validate `root` with `policy`, then delete every file under
 /// it (and the root itself in `WholeRoot` mode) with the same per-entry checks as
 /// catalog rules.
@@ -409,9 +478,15 @@ mod tests {
         MatcherSpec::default()
     }
 
+    fn measure_within(root: &Path, matcher: &MatcherSpec, excluded: &HashSet<String>, budget: u64) -> MeasureTally {
+        let measures = [Measure::new(WalkSpec { matcher, excluded }, vec![root.to_path_buf()])];
+        let events = MeasureEvents { on_folder: &|_, _, _, _| {}, on_done: &|_| {} };
+        measure_all(&measures, budget, SystemTime::now(), &events);
+        measures[0].tally()
+    }
+
     fn measure(root: &Path, matcher: &MatcherSpec, excluded: &HashSet<String>) -> MeasureTally {
-        let spec = WalkSpec { matcher, excluded };
-        measure_root(root, &spec, MAX_ENTRIES_PER_RULE, SystemTime::now(), &mut |_, _| {})
+        measure_within(root, matcher, excluded, MAX_ENTRIES_PER_RULE)
     }
 
     fn clean(root: &Path, matcher: &MatcherSpec, mode: CleanMode) -> CleanTally {
@@ -540,6 +615,41 @@ mod tests {
     }
 
     #[test]
+    fn measuring_many_roots_together_keeps_their_totals_apart() {
+        let base = test_dir("together");
+        for i in 0..40 {
+            write_file(&base.join("big").join(format!("d{i}")).join("x").join("f.bin"), &[1u8; 10]);
+        }
+        write_file(&base.join("small").join("one.bin"), &[1u8; 3]);
+        let (matcher, excluded) = (all(), HashSet::new());
+        let measure = |roots: &[&str]| {
+            let roots = roots.iter().map(|r| base.join(r)).collect();
+            Measure::new(WalkSpec { matcher: &matcher, excluded: &excluded }, roots)
+        };
+        let measures = [measure(&["big"]), measure(&["small", "missing"]), measure(&[])];
+        let done = std::sync::Mutex::new(Vec::new());
+        let seen = AtomicU64::new(0);
+        measure_all(
+            &measures,
+            MAX_ENTRIES_PER_RULE,
+            SystemTime::now(),
+            &MeasureEvents {
+                on_folder: &|_, _, files, _| {
+                    seen.fetch_add(files, Ordering::Relaxed);
+                },
+                on_done: &|i| done.lock().unwrap().push(i),
+            },
+        );
+        let totals: Vec<_> = measures.iter().map(|m| (m.tally().files, m.tally().bytes)).collect();
+        assert_eq!(totals, [(40, 400), (1, 3), (0, 0)]);
+        assert_eq!(seen.load(Ordering::Relaxed), 41, "progress counts every file once");
+        let mut done = done.into_inner().unwrap();
+        done.sort_unstable();
+        assert_eq!(done, [0, 1, 2], "each one reports done exactly once");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn whole_root_mode_removes_the_emptied_root() {
         let base = test_dir("whole");
         let root = base.join("Cache");
@@ -556,10 +666,7 @@ mod tests {
         for i in 0..10 {
             write_file(&root.join(format!("f{i}.bin")), b"z");
         }
-        let excluded = HashSet::new();
-        let matcher = all();
-        let spec = WalkSpec { matcher: &matcher, excluded: &excluded };
-        let m = measure_root(&root, &spec, 4, SystemTime::now(), &mut |_, _| {});
+        let m = measure_within(&root, &all(), &HashSet::new(), 4);
         assert!(m.limited);
         assert_eq!(m.files, 4);
         let _ = fs::remove_dir_all(&root);

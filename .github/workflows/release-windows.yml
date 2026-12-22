@@ -11,7 +11,8 @@ run-name: "Release (${{ github.event.inputs.bump || github.ref_name }}) — ${{ 
 #   3. Commits those files onto the branch so later commits keep that version
 #   4. Creates annotated tag vX.Y.Z
 #   5. Builds Windows NSIS setup + portable EXE
-#   6. Publishes GitHub Release with categorized commit notes + assets
+#   6. Publishes GitHub Release: text from CHANGELOG.md ("Unreleased" becomes X.Y.Z),
+#      downloads, all commits folded below + assets
 #      Setup:  PC Toolkit Pro vX.Y.Z Setup.exe
 #      Portable: PC Toolkit Pro vX.Y.Z.exe
 #      Updater: latest.json (+ .sig)
@@ -140,7 +141,8 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add VERSION package.json pnpm-lock.yaml \
+          node ./scripts/generate-release-notes.mjs --stamp-changelog --version "${VER}"
+          git add VERSION CHANGELOG.md package.json pnpm-lock.yaml \
             src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock \
             src-tauri/crates/pctoolkit-core/Cargo.toml \
             src-tauri/crates/pctoolkit-platform/Cargo.toml \
@@ -158,7 +160,7 @@ jobs:
         id: sha
         run: echo "sha=$(git rev-parse HEAD)" >>"$GITHUB_OUTPUT"
 
-      - name: Build categorized release notes
+      - name: Build release notes
         run: |
           set -euo pipefail
           node ./scripts/generate-release-notes.mjs \

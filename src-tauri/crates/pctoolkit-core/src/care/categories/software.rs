@@ -1,6 +1,6 @@
 //! Care category: Software updates, through Windows Package Manager (`winget`).
 //!
-//! Scan is the read-only `winget upgrade` listing (sources agreed, no interactivity, ~45 s
+//! Scan is the read-only `winget upgrade` listing (sources agreed, no interactivity, 2 min
 //! timeout). Each upgradable package is one `Review` item — never auto-fixed, never preselected.
 //! Fix upgrades the chosen packages one at a time with `winget upgrade --id <id> --exact --silent`;
 //! installers that need elevation show their own UAC prompt (we never elevate silently).
@@ -26,7 +26,9 @@ use crate::care::{
 use crate::shared::CoreResult;
 
 const ID: CareCategoryId = CareCategoryId::Software;
-const LIST_TIMEOUT: Duration = Duration::from_secs(45);
+/// winget first downloads its package lists when they are old, which takes long on a slow line.
+/// The other checks do not wait for it, and it can be skipped at any time.
+const LIST_TIMEOUT: Duration = Duration::from_secs(120);
 const UPGRADE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 /// Item id → (winget package id, display name) from the latest scan.
@@ -99,6 +101,10 @@ impl CareCategory for SoftwareCategory {
 
     fn default_weight_ms(&self) -> u64 {
         15_000
+    }
+
+    fn can_finish_later(&self) -> bool {
+        true
     }
 
     fn scan(&self, ctx: &CareContext) -> CoreResult<CareCategoryScan> {

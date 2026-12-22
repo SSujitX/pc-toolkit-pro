@@ -73,7 +73,7 @@ function close() {
   flex: 1;
   margin: 0;
   padding-top: 2px;
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
   line-height: 1.45;
 }
 .toast-close {

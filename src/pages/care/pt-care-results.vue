@@ -147,43 +147,50 @@ function itemDisabled(item: CareItem): boolean {
 
 <template>
   <div class="care-results">
-    <header class="head">
+    <header class="pt-result-head">
       <div>
         <h2>
           {{
             store.totalIssues === 0
-              ? t('care.engine.results.allClean')
+              ? t(store.pendingChecks ? 'care.engine.results.nothingYet' : 'care.engine.results.allClean')
               : store.totalBytes > 0
                 ? t('care.engine.results.summary', { count: store.totalIssues.toLocaleString(), size: formatBytes(store.totalBytes) }, store.totalIssues)
                 : t('care.engine.results.summaryNoSize', { count: store.totalIssues.toLocaleString() }, store.totalIssues)
           }}
         </h2>
         <p>
-          {{ t('care.engine.results.elapsed', { time: formatElapsed(store.report?.elapsedMs ?? 0) }) }}
-          <button type="button" class="pt-link" @click="store.scan()">{{ t('care.engine.results.rescan') }}</button>
+          {{
+            store.pendingChecks
+              ? t('care.engine.results.pending', { count: store.pendingChecks }, store.pendingChecks)
+              : store.totalIssues > 0 && (store.selectionMode === 'smart' || store.selectionMode === 'none')
+              ? t(`care.engine.selection.hint.${store.selectionMode}`)
+              : t('care.engine.results.elapsed', { time: formatElapsed(store.report?.elapsedMs ?? 0) })
+          }}
         </p>
       </div>
-      <label v-if="store.totalIssues > 0" class="mode">
-        <span>{{ t('care.engine.selection.label') }}</span>
-        <PtSoftSelect
-          class="mode-select"
-          :model-value="store.selectionMode"
-          :options="selectionOptions"
-          :aria-label="t('care.engine.selection.label')"
-          @update:model-value="onSelectionMode"
-        />
-      </label>
+      <div class="pt-result-tools">
+        <label v-if="store.totalIssues > 0">
+          <span>{{ t('care.engine.selection.label') }}</span>
+          <PtSoftSelect
+            :model-value="store.selectionMode"
+            :options="selectionOptions"
+            :aria-label="t('care.engine.selection.label')"
+            @update:model-value="onSelectionMode"
+          />
+        </label>
+        <button type="button" class="pt-btn" @click="store.scan()">{{ t('care.engine.results.rescan') }}</button>
+      </div>
     </header>
 
     <p v-if="store.report?.stopped" class="pt-notice" data-tone="warning">
       {{ t('care.engine.results.stopped') }}
     </p>
     <p
-      v-if="store.totalIssues > 0 && store.selectionMode !== 'manual'"
+      v-if="store.totalIssues > 0 && store.selectionMode === 'all'"
       class="pt-notice"
-      :data-tone="store.selectionMode === 'all' ? 'warning' : undefined"
+      data-tone="warning"
     >
-      {{ t(`care.engine.selection.hint.${store.selectionMode}`) }}
+      {{ t('care.engine.selection.hint.all') }}
     </p>
 
     <div class="sections pt-panel">
@@ -202,7 +209,7 @@ function itemDisabled(item: CareItem): boolean {
             :aria-label="categoryName(scan.category, t)"
             @change="store.setCategorySelected(scan.category, !categoryChecked(scan))"
           />
-          <span v-else class="no-check" />
+          <span v-else class="no-check"><span v-if="scan.state === 'checking'" class="pt-spinner" /></span>
           <button
             type="button"
             class="section-toggle"
@@ -314,38 +321,8 @@ function itemDisabled(item: CareItem): boolean {
   height: 100%;
   min-height: 0;
   flex-direction: column;
-  gap: 10px;
-  padding-bottom: 14px;
-}
-.head {
-  display: flex;
-  flex: none;
-  flex-wrap: wrap;
-  align-items: end;
-  justify-content: space-between;
-  gap: 10px 20px;
-}
-.head h2 {
-  margin: 0;
-  font-size: 1.5rem;
-  line-height: 1.2;
-}
-.head p {
-  display: flex;
-  gap: 10px;
-  margin: 3px 0 0;
-  color: var(--muted-foreground);
-  font-size: 0.8125rem;
-}
-.mode {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  color: var(--muted-foreground);
-  font-size: 0.8125rem;
-}
-.mode-select {
-  width: 168px;
+  gap: 14px;
+  padding-bottom: 20px;
 }
 .pt-notice {
   flex: none;
@@ -357,20 +334,22 @@ function itemDisabled(item: CareItem): boolean {
 }
 .section-head {
   display: flex;
-  min-height: 44px;
+  min-height: 50px;
   align-items: center;
   gap: 12px;
-  padding: 0 14px;
+  padding: 0 18px;
 }
 .no-check {
-  width: 15px;
+  display: grid;
+  width: 18px;
   flex: none;
+  place-items: center;
 }
 .section-toggle,
 .item-toggle {
   display: flex;
   min-width: 0;
-  min-height: 44px;
+  min-height: 50px;
   flex: 1;
   align-items: center;
   gap: 12px;
@@ -388,14 +367,14 @@ function itemDisabled(item: CareItem): boolean {
 .section-head h3 {
   flex: none;
   margin: 0;
-  font-size: 0.9375rem;
+  font-size: var(--text-section);
 }
 .section-state {
   overflow: hidden;
   min-width: 0;
   flex: 1;
   color: var(--muted-foreground);
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -405,12 +384,12 @@ function itemDisabled(item: CareItem): boolean {
   font-weight: 600;
 }
 [data-state='failed'] .section-state {
-  color: var(--destructive);
+  color: var(--destructive-ink);
 }
 .section-size,
 .item-size {
   flex: none;
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
   font-variant-numeric: tabular-nums;
 }
 .section-size {
@@ -438,16 +417,16 @@ function itemDisabled(item: CareItem): boolean {
 }
 .item {
   display: flex;
-  min-height: 42px;
+  min-height: 52px;
   align-items: center;
   gap: 12px;
-  padding: 0 14px 0 41px;
+  padding: 0 18px 0 48px;
 }
 .item:hover {
   background: var(--surface-soft);
 }
 .item-toggle {
-  min-height: 42px;
+  min-height: 52px;
 }
 .item-copy {
   min-width: 0;
@@ -455,14 +434,14 @@ function itemDisabled(item: CareItem): boolean {
 }
 .item-copy strong {
   display: block;
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
   font-weight: 500;
 }
 .item-copy small {
   display: block;
   overflow: hidden;
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--text-small);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -473,11 +452,11 @@ li[data-disabled='true'] .item-copy strong {
   display: grid;
   grid-template-columns: 150px minmax(0, 1fr);
   gap: 6px 14px;
-  margin: 0 14px 10px 68px;
+  margin: 0 18px 12px 78px;
   padding: 10px 14px 12px;
   border-radius: var(--radius-control);
   background: var(--surface-soft);
-  font-size: 0.75rem;
+  font-size: var(--text-small);
   line-height: 1.5;
 }
 .sections dt {
@@ -506,14 +485,14 @@ li[data-disabled='true'] .item-copy strong {
 .selected {
   flex: 1;
   color: var(--muted-foreground);
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
 @media (max-width: 720px) {
   .sections dl {
     grid-template-columns: minmax(0, 1fr);
-    margin-left: 41px;
+    margin-left: 48px;
     gap: 2px;
   }
 }

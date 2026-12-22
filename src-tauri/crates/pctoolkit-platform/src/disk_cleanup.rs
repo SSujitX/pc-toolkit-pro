@@ -19,6 +19,15 @@ use serde::{Deserialize, Serialize};
 use crate::PlatformResult;
 
 /// Disk Cleanup categories the product may drive.
+///
+/// Only Microsoft's own handlers are listed, because a handler runs inside this process. Handlers
+/// that can delete something the user cannot get back are left out on purpose and must not be
+/// added to a one-click cleanup: `DownloadsFolder` (the personal Downloads folder),
+/// `User file versions` (File History), `Upgrade Discarded Files` (files Windows Setup could not
+/// place, possibly personal), `Old ChkDsk Files` (recovered file fragments),
+/// `Temporary Sync Files` (offline copies of network files), `Windows ESD installation files`
+/// (needed to reset the PC), `Device Driver Packages` (needed to roll a driver back) and
+/// `Language Pack`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum VolumeCacheKind {
@@ -29,10 +38,24 @@ pub enum VolumeCacheKind {
     PreviousInstallations,
     ErrorReports,
     TemporarySetupFiles,
+    ActiveSetupTemp,
+    BranchCache,
+    ContentIndexer,
+    ShaderCache,
+    DiagnosticData,
+    DownloadedProgramFiles,
+    OfflineWebPages,
+    RetailDemo,
+    SetupLogs,
+    MemoryDumps,
+    Minidumps,
+    TemporaryFiles,
+    ThumbnailCache,
+    UpgradeLogs,
 }
 
 impl VolumeCacheKind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 21] = [
         Self::InternetCache,
         Self::DeliveryOptimization,
         Self::DefenderCache,
@@ -40,6 +63,20 @@ impl VolumeCacheKind {
         Self::PreviousInstallations,
         Self::ErrorReports,
         Self::TemporarySetupFiles,
+        Self::ActiveSetupTemp,
+        Self::BranchCache,
+        Self::ContentIndexer,
+        Self::ShaderCache,
+        Self::DiagnosticData,
+        Self::DownloadedProgramFiles,
+        Self::OfflineWebPages,
+        Self::RetailDemo,
+        Self::SetupLogs,
+        Self::MemoryDumps,
+        Self::Minidumps,
+        Self::TemporaryFiles,
+        Self::ThumbnailCache,
+        Self::UpgradeLogs,
     ];
 
     /// Registry key name under `Explorer\VolumeCaches`.
@@ -52,15 +89,67 @@ impl VolumeCacheKind {
             Self::PreviousInstallations => "Previous Installations",
             Self::ErrorReports => "Windows Error Reporting Files",
             Self::TemporarySetupFiles => "Temporary Setup Files",
+            Self::ActiveSetupTemp => "Active Setup Temp Folders",
+            Self::BranchCache => "BranchCache",
+            Self::ContentIndexer => "Content Indexer Cleaner",
+            Self::ShaderCache => "D3D Shader Cache",
+            Self::DiagnosticData => "Diagnostic Data Viewer database files",
+            Self::DownloadedProgramFiles => "Downloaded Program Files",
+            Self::OfflineWebPages => "Offline Pages Files",
+            Self::RetailDemo => "RetailDemo Offline Content",
+            Self::SetupLogs => "Setup Log Files",
+            Self::MemoryDumps => "System error memory dump files",
+            Self::Minidumps => "System error minidump files",
+            Self::TemporaryFiles => "Temporary Files",
+            Self::ThumbnailCache => "Thumbnail Cache",
+            Self::UpgradeLogs => "Windows Upgrade Log Files",
+        }
+    }
+
+    /// Stable code for progress events and results (the serialized name).
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::InternetCache => "internetCache",
+            Self::DeliveryOptimization => "deliveryOptimization",
+            Self::DefenderCache => "defenderCache",
+            Self::UpdateCleanup => "updateCleanup",
+            Self::PreviousInstallations => "previousInstallations",
+            Self::ErrorReports => "errorReports",
+            Self::TemporarySetupFiles => "temporarySetupFiles",
+            Self::ActiveSetupTemp => "activeSetupTemp",
+            Self::BranchCache => "branchCache",
+            Self::ContentIndexer => "contentIndexer",
+            Self::ShaderCache => "shaderCache",
+            Self::DiagnosticData => "diagnosticData",
+            Self::DownloadedProgramFiles => "downloadedProgramFiles",
+            Self::OfflineWebPages => "offlineWebPages",
+            Self::RetailDemo => "retailDemo",
+            Self::SetupLogs => "setupLogs",
+            Self::MemoryDumps => "memoryDumps",
+            Self::Minidumps => "minidumps",
+            Self::TemporaryFiles => "temporaryFiles",
+            Self::ThumbnailCache => "thumbnailCache",
+            Self::UpgradeLogs => "upgradeLogs",
         }
     }
 
     /// Kinds whose handler only works from an elevated token (servicing store, `Windows.old`,
-    /// setup leftovers under the system drive root). Others are attempted and reported honestly.
+    /// setup leftovers under the system drive root, logs and dumps in the Windows folder).
+    /// Others are attempted and reported honestly.
     pub fn requires_admin(self) -> bool {
         matches!(
             self,
-            Self::UpdateCleanup | Self::PreviousInstallations | Self::TemporarySetupFiles
+            Self::UpdateCleanup
+                | Self::PreviousInstallations
+                | Self::TemporarySetupFiles
+                | Self::ActiveSetupTemp
+                | Self::BranchCache
+                | Self::DiagnosticData
+                | Self::RetailDemo
+                | Self::SetupLogs
+                | Self::MemoryDumps
+                | Self::Minidumps
+                | Self::UpgradeLogs
         )
     }
 }
@@ -211,8 +300,7 @@ mod imp {
         REGDB_E_CLASSNOTREG, S_FALSE,
     };
     use windows::Win32::System::Com::{
-        CLSIDFromString, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
-        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+        CLSIDFromString, CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER,
     };
     use windows::Win32::System::Registry::{RegCloseKey, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ};
     use windows::Win32::UI::LegacyWindowsEnvironmentFeatures::{
@@ -293,27 +381,6 @@ mod imp {
     }
 
     // ---------------------------------------------------------------- COM / registry plumbing
-
-    struct ComApartment {
-        owned: bool,
-    }
-
-    impl ComApartment {
-        fn enter() -> Self {
-            // S_OK / S_FALSE must be balanced; RPC_E_CHANGED_MODE means the thread is already MTA,
-            // in which case COM hosts the apartment-threaded handler in its own STA for us.
-            let owned = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
-            Self { owned }
-        }
-    }
-
-    impl Drop for ComApartment {
-        fn drop(&mut self) {
-            if self.owned {
-                unsafe { CoUninitialize() };
-            }
-        }
-    }
 
     struct OwnedKey(HKEY);
 
@@ -476,6 +543,12 @@ mod imp {
         result
     }
 
+    #[cfg(test)]
+    pub(super) fn measure_raw(kind: VolumeCacheKind) -> Result<u64, VolumeCacheStatus> {
+        let _apartment = crate::com::ComScope::single_threaded();
+        measure(kind, &|| false)
+    }
+
     pub(super) fn estimate(
         kind: VolumeCacheKind,
         should_cancel: &dyn Fn() -> bool,
@@ -483,7 +556,7 @@ mod imp {
         if kind.requires_admin() && !process_is_elevated() {
             return Ok(VolumeCacheEstimate::with_status(kind, VolumeCacheStatus::NeedsAdmin, 0));
         }
-        let _apartment = ComApartment::enter();
+        let _apartment = crate::com::ComScope::single_threaded();
         Ok(match measure(kind, should_cancel) {
             Ok(bytes) => VolumeCacheEstimate::with_status(kind, VolumeCacheStatus::Ready, bytes),
             Err(status) => VolumeCacheEstimate::with_status(kind, status, 0),
@@ -500,7 +573,7 @@ mod imp {
         if kind.requires_admin() && !process_is_elevated() {
             return Ok(result(VolumeCachePurgeStatus::NeedsAdmin, 0, 0));
         }
-        let _apartment = ComApartment::enter();
+        let _apartment = crate::com::ComScope::single_threaded();
 
         let handler = match open_handler(kind) {
             Ok(handler) => handler,
@@ -583,6 +656,29 @@ mod tests {
     }
 
     #[test]
+    fn codes_match_the_serialized_names() {
+        for kind in VolumeCacheKind::ALL {
+            assert_eq!(serde_json::to_string(&kind).unwrap(), format!("\"{}\"", kind.code()));
+        }
+    }
+
+    #[test]
+    fn handlers_that_delete_irreplaceable_files_are_not_listed() {
+        for name in [
+            "DownloadsFolder",
+            "User file versions",
+            "Upgrade Discarded Files",
+            "Old ChkDsk Files",
+            "Temporary Sync Files",
+            "Windows ESD installation files",
+            "Device Driver Packages",
+            "Language Pack",
+        ] {
+            assert!(VolumeCacheKind::ALL.iter().all(|kind| kind.handler_name() != name), "{name}");
+        }
+    }
+
+    #[test]
     fn servicing_kinds_require_admin() {
         assert!(VolumeCacheKind::UpdateCleanup.requires_admin());
         assert!(VolumeCacheKind::PreviousInstallations.requires_admin());
@@ -624,6 +720,11 @@ mod tests {
                 est.needs_admin,
                 started.elapsed().as_millis()
             );
+        }
+        // Does every handler load and answer in this process? Without elevation some see nothing.
+        #[cfg(windows)]
+        for kind in VolumeCacheKind::ALL {
+            println!("{:<40} raw={:?}", kind.handler_name(), imp::measure_raw(kind));
         }
         println!("windows_old_present={}", windows_old_present());
     }

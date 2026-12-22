@@ -22,7 +22,9 @@ export type CareCategoryState =
   | 'attention'
   | 'notApplicable'
   | 'skipped'
-  | 'failed';
+  | 'failed'
+  /** Still running after the scan; its result follows as a `CareLateResult`. */
+  | 'checking';
 
 export type CareRisk = 'safe' | 'review' | 'info';
 
@@ -59,6 +61,12 @@ export interface CareScanReport {
   isAdmin: boolean;
   stopped: boolean;
   startedAtMs: number;
+  elapsedMs: number;
+}
+
+export interface CareLateResult {
+  scanId: string;
+  result: CareCategoryScan;
   elapsedMs: number;
 }
 

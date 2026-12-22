@@ -13,6 +13,6 @@ defineProps<{ text: string }>();
   white-space: nowrap;
   direction: rtl;
   text-align: left;
-  font-size: 0.75rem;
+  font-size: var(--text-small);
 }
 </style>

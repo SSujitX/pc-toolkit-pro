@@ -174,10 +174,13 @@ pub fn resolve_store_logo(declared: &std::path::Path) -> Option<std::path::PathB
 
 #[cfg(windows)]
 pub fn list_store_packages() -> PlatformResult<Vec<StorePackage>> {
+    use crate::com::ComScope;
+    use crate::map_on_threads;
     use windows::core::HSTRING;
-    use windows::ApplicationModel::PackageSignatureKind;
+    use windows::ApplicationModel::{Package, PackageSignatureKind};
     use windows::Management::Deployment::PackageManager;
 
+    let _com = ComScope::multi_threaded();
     let manager = PackageManager::new()
         .map_err(|e| PlatformError::OperationFailed(format!("packageManager:{:?}", e.code())))?;
     // Empty SID = packages registered for the current user (no admin required).
@@ -185,9 +188,10 @@ pub fn list_store_packages() -> PlatformResult<Vec<StorePackage>> {
         .FindPackagesByUserSecurityId(&HSTRING::new())
         .map_err(|e| PlatformError::OperationFailed(format!("findPackages:{:?}", e.code())))?;
 
-    let mut out = Vec::new();
-    for package in packages {
-        let Ok(id) = package.Id() else { continue };
+    // Names, publishers and logos are read from each package's own files.
+    let packages: Vec<Package> = packages.into_iter().collect();
+    let read = map_on_threads(&packages, ComScope::multi_threaded, |_, package| {
+        let id = package.Id().ok()?;
         let version = id
             .Version()
             .map(|v| format!("{}.{}.{}.{}", v.Major, v.Minor, v.Build, v.Revision))
@@ -198,7 +202,7 @@ pub fn list_store_packages() -> PlatformResult<Vec<StorePackage>> {
             .InstalledDate()
             .map(|d| (d.UniversalTime - 116_444_736_000_000_000) / 10_000)
             .unwrap_or(0);
-        out.push(StorePackage {
+        Some(StorePackage {
             full_name: id.FullName().map(|s| s.to_string()).unwrap_or_default(),
             family_name: id.FamilyName().map(|s| s.to_string()).unwrap_or_default(),
             display_name: package.DisplayName().map(|s| s.to_string()).unwrap_or_default(),
@@ -221,9 +225,9 @@ pub fn list_store_packages() -> PlatformResult<Vec<StorePackage>> {
                 .and_then(|p| resolve_store_logo(&p))
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_default(),
-        });
-    }
-    Ok(out)
+        })
+    });
+    Ok(read.into_iter().flatten().collect())
 }
 
 #[cfg(not(windows))]

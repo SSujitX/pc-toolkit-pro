@@ -46,15 +46,18 @@
 
 :root {
   --layout-sidebar-collapsed-width: 68px;
-  --layout-sidebar-expanded-width: 228px;
-  --layout-sidebar-brand-height: 60px;
+  --layout-sidebar-expanded-width: 236px;
+  /* Same height as the title bar, so logo, readouts and window buttons share one line. */
+  --layout-sidebar-brand-height: 48px;
   --layout-sidebar-item-height: 38px;
-  --layout-page-padding-inline: 28px;
+  --layout-page-padding-inline: 32px;
+  /* One centred column for every page, title included, so nothing hangs in a corner. */
+  --layout-page-max-width: 1080px;
   --layout-titlebar-height: 48px;
   --layout-page-header-height: 60px;
   --layout-workspace-toolbar-height: 36px;
-  --layout-result-row-height: 48px;
-  --layout-action-bar-height: 52px;
+  --layout-result-row-height: 56px;
+  --layout-action-bar-height: 60px;
   --window-controls-width: 138px;
   --sidebar-width: var(--layout-sidebar-expanded-width);
   --sidebar-transition-duration: 220ms;
@@ -79,6 +82,7 @@ body,
     background: var(--background);
     color: var(--foreground);
     font-family: var(--font-ui);
+    font-size: var(--text-body);
     -webkit-font-smoothing: antialiased;
     cursor: default;
     user-select: none;
@@ -87,33 +91,94 @@ body,
   h2,
   h3,
   .pt-figure {
-    font-family: var(--font-display);
-    font-stretch: 87.5%;
     font-weight: 600;
+  }
+  h1,
+  h2 {
+    font-family: var(--font-large);
+    letter-spacing: -0.008em;
   }
   .pt-figure {
     font-variant-numeric: tabular-nums;
   }
+  /* Paths and keys are text like any other: one typeface everywhere. */
   code,
-  .pt-path {
-    font-family: var(--font-mono);
+  kbd {
+    font-family: inherit;
+  }
+  /* --value (0 to 100) fills the track up to the thumb. */
+  input[type='range'] {
+    height: 18px;
+    margin: 0;
+    appearance: none;
+    background: transparent;
+    cursor: pointer;
+  }
+  input[type='range']::-webkit-slider-runnable-track {
+    height: 6px;
+    border-radius: 3px;
+    background: linear-gradient(var(--data) 0 0) 0 0 / calc(var(--value, 0) * 1%) 100% no-repeat var(--cell-empty);
+  }
+  input[type='range']::-webkit-slider-thumb {
+    width: 18px;
+    height: 18px;
+    margin-top: -6px;
+    appearance: none;
+    border: 5px solid var(--primary);
+    border-radius: 50%;
+    background: white;
   }
   input,
   textarea {
     user-select: text;
     cursor: text;
   }
-  input[type='checkbox'],
+  /* Drawn here, because the browser's own box is a grey block on a dark page. */
+  input[type='checkbox'] {
+    width: 18px;
+    height: 18px;
+    flex: none;
+    margin: 0;
+    appearance: none;
+    border: 1.5px solid color-mix(in oklab, var(--foreground) 42%, var(--card));
+    border-radius: 5px;
+    background: transparent center / 12px 12px no-repeat;
+    cursor: pointer;
+    transition:
+      background-color 0.12s ease,
+      border-color 0.12s ease;
+  }
+  input[type='checkbox']:hover:not(:disabled) {
+    border-color: var(--primary-ink);
+  }
+  input[type='checkbox']:is(:checked, :indeterminate) {
+    border-color: var(--primary);
+    background-color: var(--primary);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.2 6.4 4.8 9 9.8 3.4'/%3E%3C/svg%3E");
+  }
+  input[type='checkbox']:indeterminate {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' stroke='white' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M3 6h6'/%3E%3C/svg%3E");
+  }
+  input[type='checkbox']:disabled {
+    opacity: 0.45;
+  }
+  /* Contrast themes repaint the box but not the tick inside it. */
+  @media (forced-colors: active) {
+    input[type='checkbox'] {
+      appearance: auto;
+      background-image: none !important;
+    }
+  }
   input[type='radio'] {
-    width: 15px;
-    height: 15px;
+    width: 18px;
+    height: 18px;
     flex: none;
     margin: 0;
     accent-color: var(--primary);
     cursor: pointer;
   }
   :where(button, a, [role='button'], input[type='checkbox'], input[type='radio']):focus-visible {
-    outline: 2px solid color-mix(in oklab, var(--primary) 70%, transparent);
+    outline: 2px solid var(--primary-ink);
     outline-offset: 2px;
   }
 }
@@ -133,14 +198,14 @@ label:has(input:disabled) input {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
-  min-height: 34px;
-  padding: 0 14px;
-  border: 1px solid color-mix(in oklab, var(--border) 82%, var(--foreground));
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 16px;
+  border: 1px solid color-mix(in oklab, var(--border) 86%, var(--foreground));
   border-radius: var(--radius-control);
   background: var(--card);
   color: var(--foreground);
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
@@ -156,8 +221,8 @@ label:has(input:disabled) input {
   color: var(--primary-foreground);
 }
 .pt-btn-primary:hover:not(:disabled) {
-  background: color-mix(in oklab, var(--primary) 86%, black);
-  border-color: color-mix(in oklab, var(--primary) 86%, black);
+  background: color-mix(in oklab, var(--primary) 88%, white);
+  border-color: color-mix(in oklab, var(--primary) 88%, white);
   color: var(--primary-foreground);
 }
 .pt-btn-danger {
@@ -166,22 +231,25 @@ label:has(input:disabled) input {
   color: var(--destructive-foreground);
 }
 .pt-btn-danger:hover:not(:disabled) {
-  background: color-mix(in oklab, var(--destructive) 86%, black);
-  border-color: color-mix(in oklab, var(--destructive) 86%, black);
+  background: color-mix(in oklab, var(--destructive) 88%, white);
+  border-color: color-mix(in oklab, var(--destructive) 88%, white);
   color: var(--destructive-foreground);
 }
 .pt-btn:disabled {
   opacity: 0.5;
   cursor: default;
 }
-.pt-btn-ghost {
-  background: transparent;
-  border-color: var(--border);
+/* The one action of a page, under its dial. */
+.pt-btn-large {
+  min-height: 44px;
+  min-width: 192px;
+  padding: 0 28px;
+  font-size: var(--text-section);
 }
 .pt-btn-small {
-  min-height: 28px;
-  padding: 0 10px;
-  font-size: 0.75rem;
+  min-height: 30px;
+  padding: 0 12px;
+  font-size: var(--text-small);
 }
 
 /* ---------- Shared page pieces ---------- */
@@ -194,24 +262,173 @@ label:has(input:disabled) input {
 }
 .pt-section-title {
   margin: 0;
-  font-size: 0.9375rem;
+  font-size: var(--text-section);
   line-height: 1.3;
 }
 .pt-note {
   margin: 0;
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--text-small);
   line-height: 1.5;
+}
+
+.pt-section-head {
+  display: flex;
+  height: 24px;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 10px;
+}
+
+/* Top of a page that does something: dial, what is going on, the action. Centred, always in the
+   same place, so starting, running and finishing do not move it. */
+.pt-stage {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  padding: 4px 0 28px;
+  text-align: center;
+}
+.pt-stage h2 {
+  margin: 18px 0 0;
+  font-size: var(--text-lead);
+  line-height: 1.3;
+}
+.pt-stage p {
+  max-width: 74ch;
+  margin: 6px 0 0;
+  text-wrap: balance;
+  color: var(--muted-foreground);
+  font-size: var(--text-body);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+}
+.pt-stage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 20px;
+}
+/* Inside a dial: one value and, if needed, what it counts. */
+.pt-dial-value {
+  font-family: var(--font-large);
+  font-size: var(--text-figure);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  letter-spacing: -0.022em;
+  line-height: 1;
+}
+.pt-dial-label {
+  margin-top: 8px;
+  color: var(--muted-foreground);
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+/* Top of a page that lists results: what was found, one line about it, the controls. */
+.pt-result-head {
+  display: flex;
+  min-height: 52px;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px 24px;
+}
+.pt-result-head > div:first-child {
+  min-width: 0;
+  flex: 1 1 300px;
+}
+.pt-result-head h2 {
+  margin: 0;
+  font-size: var(--text-heading);
+  line-height: 32px;
+}
+.pt-result-head p {
+  margin: 0;
+  color: var(--muted-foreground);
+  line-height: 20px;
+}
+.pt-result-tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+}
+.pt-result-tools label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted-foreground);
+}
+.pt-result-tools .pt-soft-select {
+  width: 168px;
+}
+
+/* A sheet of choices: every cell is one checkbox with a name and what it covers. */
+.pt-choices {
+  display: grid;
+  grid-template-columns: repeat(var(--columns, 3), minmax(0, 1fr));
+  gap: 2px;
+  padding: 8px;
+}
+.pt-choice {
+  display: flex;
+  min-width: 0;
+  min-height: 54px;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: var(--radius-control);
+}
+label.pt-choice {
+  cursor: pointer;
+}
+label.pt-choice:hover {
+  background: var(--surface-soft);
+}
+.pt-choice > input {
+  margin-top: 1px;
+}
+.pt-choice > span {
+  min-width: 0;
+  flex: 1;
+}
+.pt-choice strong {
+  display: block;
+  font-weight: 600;
+  line-height: 20px;
+}
+.pt-choice small {
+  display: block;
+  color: var(--muted-foreground);
+  font-size: var(--text-small);
+  line-height: 19px;
+  text-wrap: pretty;
+}
+@media (max-width: 1040px) {
+  .pt-choices {
+    grid-template-columns: repeat(min(var(--columns, 3), 2), minmax(0, 1fr));
+  }
+}
+@media (max-width: 680px) {
+  .pt-choices {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 /* Setting row: name (and one line of detail when it adds something) left, control right. */
 .pt-row {
   display: flex;
-  min-height: 46px;
+  min-height: 56px;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  padding: 8px 14px;
+  gap: 20px;
+  padding: 10px 18px;
 }
 .pt-row + .pt-row,
 .pt-panel > .pt-divided + .pt-divided {
@@ -225,12 +442,12 @@ label:has(input:disabled) input {
   gap: 2px;
 }
 .pt-row-copy strong {
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
   font-weight: 600;
 }
 .pt-row-copy small {
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--text-small);
   line-height: 1.45;
 }
 
@@ -238,23 +455,30 @@ label:has(input:disabled) input {
 .pt-sheet {
   display: grid;
   flex: none;
-  grid-template-columns: 148px minmax(0, 1fr);
-  gap: 0 20px;
+  grid-template-columns: 200px minmax(0, 1fr);
+  gap: 0 24px;
+}
+.pt-sheet + .pt-sheet {
+  margin-top: 10px;
 }
 .pt-sheet > h2 {
   margin: 0;
-  padding-top: 13px;
-  font-size: 0.9375rem;
+  padding-top: 18px;
+  font-size: var(--text-section);
   line-height: 1.3;
+}
+/* On the baseline of the first row's name, which sits higher in a row with two lines. */
+.pt-sheet:has(.pt-row:first-child small) > h2 {
+  padding-top: 11px;
 }
 .pt-notes {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 8px;
   margin: 0;
-  padding: 13px 0 0;
+  padding: 18px 0 0;
   color: var(--muted-foreground);
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
   line-height: 1.5;
   list-style: none;
 }
@@ -281,7 +505,7 @@ label:has(input:disabled) input {
 .pt-modal-overlay {
   position: absolute;
   inset: 0;
-  background: rgb(0 0 0 / 30%);
+  background: rgb(0 0 0 / 46%);
 }
 .pt-modal-panel {
   position: relative;
@@ -302,13 +526,13 @@ label:has(input:disabled) input {
 }
 .pt-modal-head h2 {
   margin: 0;
-  font-size: 1.1875rem;
+  font-size: var(--text-lead);
   line-height: 1.25;
 }
 .pt-modal-head p {
   margin: 4px 0 0;
   color: var(--muted-foreground);
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
   line-height: 1.5;
 }
 .pt-modal-body {
@@ -316,7 +540,7 @@ label:has(input:disabled) input {
   flex: 1;
   overflow: auto;
   padding: 0 20px;
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
 }
 .pt-modal-foot {
   display: flex;
@@ -330,15 +554,15 @@ label:has(input:disabled) input {
 
 /* Short typed values: a word, a number. */
 .pt-input {
-  height: 32px;
+  height: 36px;
   min-width: 0;
-  padding: 0 9px;
+  padding: 0 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius-control);
   background: var(--card);
   color: var(--foreground);
   font: inherit;
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
   outline: none;
 }
 .pt-input:focus {
@@ -357,9 +581,9 @@ label:has(input:disabled) input {
   border: 0;
   border-radius: 2px;
   background: transparent;
-  color: var(--primary);
+  color: var(--primary-ink);
   font: inherit;
-  font-size: 0.75rem;
+  font-size: var(--text-small);
   font-weight: 600;
   cursor: pointer;
 }
@@ -376,19 +600,19 @@ label:has(input:disabled) input {
   display: inline-flex;
   flex: none;
   align-items: center;
-  height: 18px;
-  padding: 0 6px;
+  height: 20px;
+  padding: 0 7px;
   border-radius: var(--radius-tag);
   background: var(--muted);
   color: var(--muted-foreground);
-  font-size: 0.6875rem;
+  font-size: var(--text-meta);
   font-weight: 600;
   line-height: 1;
   white-space: nowrap;
 }
 .pt-tag[data-tone='primary'] {
   background: color-mix(in oklab, var(--primary) 12%, transparent);
-  color: var(--primary);
+  color: var(--primary-ink);
 }
 .pt-tag[data-tone='success'] {
   background: color-mix(in oklab, var(--success) 14%, transparent);
@@ -400,7 +624,7 @@ label:has(input:disabled) input {
 }
 .pt-tag[data-tone='danger'] {
   background: color-mix(in oklab, var(--destructive) 13%, transparent);
-  color: var(--destructive);
+  color: var(--destructive-ink);
 }
 
 /* Filters read as text with a count; the active one is underlined. */
@@ -412,7 +636,7 @@ label:has(input:disabled) input {
 }
 .pt-filter {
   display: inline-flex;
-  height: 30px;
+  height: 32px;
   align-items: center;
   gap: 6px;
   padding: 0;
@@ -421,7 +645,7 @@ label:has(input:disabled) input {
   border-radius: 0;
   background: transparent;
   color: var(--muted-foreground);
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
@@ -436,7 +660,7 @@ label:has(input:disabled) input {
 }
 .pt-filter-count {
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--text-small);
   font-variant-numeric: tabular-nums;
   font-weight: 400;
 }
@@ -460,7 +684,7 @@ label:has(input:disabled) input {
   border-radius: var(--radius-control);
   background: transparent;
   color: var(--muted-foreground);
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
   font-weight: 600;
   cursor: pointer;
 }
@@ -468,7 +692,7 @@ label:has(input:disabled) input {
   color: var(--foreground);
 }
 .pt-segment > button[data-active='true'] {
-  background: var(--card);
+  background: var(--segment-active);
   color: var(--foreground);
 }
 .pt-segment > button:disabled {
@@ -478,7 +702,7 @@ label:has(input:disabled) input {
 
 .pt-search-field {
   display: flex;
-  height: 34px;
+  height: 36px;
   min-width: 220px;
   flex: 1;
   align-items: center;
@@ -500,7 +724,7 @@ label:has(input:disabled) input {
   background: transparent;
   color: var(--foreground);
   font: inherit;
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
 }
 
 /* Bottom bar of a selection: what is selected on the left, the one action on the right. */
@@ -513,19 +737,19 @@ label:has(input:disabled) input {
   justify-content: space-between;
   gap: 8px 16px;
   border-top: 1px solid var(--border);
-  padding-top: 10px;
+  padding-top: 12px;
 }
 
 .pt-notice {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   margin: 0;
-  padding: 8px 12px;
+  padding: 10px 14px;
   border: 1px solid color-mix(in oklab, var(--primary) 32%, var(--border));
   border-radius: var(--radius-control);
   background: color-mix(in oklab, var(--primary) 8%, var(--card));
-  font-size: 0.75rem;
+  font-size: var(--text-small);
   line-height: 1.45;
 }
 .pt-notice[data-tone='warning'] {
@@ -572,7 +796,7 @@ label:has(input:disabled) input {
   /* Whole cells only: a block is either filled or not. */
   width: calc(var(--value, 0) * 1%);
   width: round(up, calc(var(--value, 0) * 1%), calc(var(--cell) + var(--cell-gap)));
-  background: var(--primary);
+  background: var(--data);
   transition: width 420ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .pt-cells > .fill[data-tone='reclaim'] {
@@ -593,7 +817,7 @@ label:has(input:disabled) input {
   position: absolute;
   inset: 0 auto 0 0;
   width: 34%;
-  background: linear-gradient(90deg, transparent, var(--primary) 45%, var(--primary) 80%, transparent);
+  background: linear-gradient(90deg, transparent, var(--data) 45%, var(--data) 80%, transparent);
   animation: pt-cells-sweep 1.35s linear infinite;
 }
 @keyframes pt-cells-run {
@@ -620,7 +844,7 @@ label:has(input:disabled) input {
   height: var(--spinner-size, 16px);
   flex: none;
   border-radius: 50%;
-  background: conic-gradient(from 0deg, transparent 20deg, var(--spinner-color, var(--primary)) 330deg, transparent 331deg);
+  background: conic-gradient(from 0deg, transparent 20deg, var(--spinner-color, var(--data)) 330deg, transparent 331deg);
   -webkit-mask: radial-gradient(
     farthest-side,
     transparent calc(100% - var(--spinner-width, 2px) - 0.5px),
