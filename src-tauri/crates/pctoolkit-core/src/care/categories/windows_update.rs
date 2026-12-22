@@ -1,7 +1,7 @@
 //! Care category: Windows Update status (read-only).
 //!
 //! Reports a disabled update service, a pending restart, stale search / installation dates, and
-//! not-installed updates from the locally cached catalog (offline WUA search, ~20 s cap). Nothing
+//! not-installed updates from the locally cached catalog (offline WUA search, 60 s cap). Nothing
 //! is installed or changed here; every item is Attention with the `openWindowsUpdate` action.
 
 use std::time::Duration;
@@ -18,7 +18,7 @@ use crate::care::{
 use crate::shared::CoreResult;
 
 const ID: CareCategoryId = CareCategoryId::WindowsUpdate;
-const SEARCH_TIMEOUT: Duration = Duration::from_secs(20);
+const SEARCH_TIMEOUT: Duration = Duration::from_secs(60);
 /// Windows checks daily; a week without a successful check deserves attention.
 pub const STALE_CHECK_DAYS: i64 = 7;
 /// Monthly cumulative updates: 45 days without an installation means at least one was missed.
@@ -113,6 +113,10 @@ impl CareCategory for WindowsUpdateCategory {
 
     fn default_weight_ms(&self) -> u64 {
         4_000
+    }
+
+    fn can_finish_later(&self) -> bool {
+        true
     }
 
     fn scan(&self, ctx: &CareContext) -> CoreResult<CareCategoryScan> {
