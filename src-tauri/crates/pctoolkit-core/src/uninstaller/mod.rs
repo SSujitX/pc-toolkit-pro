@@ -67,6 +67,10 @@ fn remember_scan<T>(scans: &mut Vec<(String, T)>, id: String, found: T, cap: usi
     }
 }
 
+pub(crate) fn is_busy() -> bool {
+    BUSY.load(Ordering::SeqCst)
+}
+
 struct BusyGuard;
 
 impl BusyGuard {
@@ -188,6 +192,8 @@ pub fn list_programs(mut on_progress: impl FnMut(UninstallerProgress)) -> CoreRe
         last_emit = Some(Instant::now());
     };
     emit("registry", None, 0, 0, 0, true);
+    // Windows answers for the Store packages on its own time, so ask before reading the rest.
+    let store = std::thread::spawn(|| list_store_packages().map(store_records));
     let protected = ProtectedRoots::from_environment();
     let entries = list_uninstall_entries();
     let facts: Vec<UninstallEntryFacts> =
@@ -200,9 +206,9 @@ pub fn list_programs(mut on_progress: impl FnMut(UninstallerProgress)) -> CoreRe
     });
     let desktop_count = records.len();
     emit("store", None, desktop_count, desktop_count, desktop_count, true);
-    let (store, store_unavailable) = match list_store_packages() {
-        Ok(packages) => (store_records(packages), false),
-        Err(_) => (Vec::new(), true),
+    let (store, store_unavailable) = match store.join() {
+        Ok(Ok(records)) => (records, false),
+        _ => (Vec::new(), true),
     };
     let found = desktop_count + store.len();
     emit("done", None, found, found, found, true);
