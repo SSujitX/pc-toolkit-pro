@@ -17,12 +17,12 @@ defineProps<{ title: string; description?: string }>();
   min-height: 160px;
   color: var(--muted-foreground);
   text-align: center;
-  font-size: 0.8125rem;
+  font-size: var(--text-body);
 }
 h3 {
   margin: 0;
   color: var(--foreground);
-  font-size: 0.9375rem;
+  font-size: var(--text-section);
 }
 p {
   margin: 0;
