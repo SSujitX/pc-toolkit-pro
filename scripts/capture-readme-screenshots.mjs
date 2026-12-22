@@ -53,7 +53,7 @@ async function careShots(page, shot) {
 }
 
 async function deepCleanup(page, shot) {
-  await page.click('.pt-page-actions .pt-btn-primary');
+  await page.click('button.scan');
   await page.waitForSelector('.groups');
   await pause(700);
   await shot('screenshot3.png');
@@ -89,7 +89,7 @@ async function shutdownTimer(page, shot) {
   await page.click('.timer .pt-btn-primary');
   await page.waitForSelector('.pt-dialog-footer .pt-btn-danger');
   await page.click('.pt-dialog-footer .pt-btn-danger');
-  await page.waitForSelector('.countdown');
+  await page.waitForSelector('.timer .pt-btn-danger');
   await pause(500);
   await shot('screenshot12.png');
 }
