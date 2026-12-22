@@ -1,28 +1,29 @@
 //! Parallel, read-only scan of every catalog rule and provider.
 
-use std::collections::{BTreeSet, HashSet};
-use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use super::catalog::{catalog, CatalogRule, RuleKind};
 use super::provider::{registered_providers, DeepCleanupProvider, ProviderContext};
-use super::resolve::{ownership_exclusions, resolve_rule, BaseDirs, ResolvedRule};
+use super::resolve::{ownership_exclusions, resolve_catalog};
 use super::safety::SafetyContext;
-use super::special::{measure_special, SpecialAvailability, SpecialContext};
-use super::walk::{measure_root, MeasureTally, WalkSpec, MAX_ENTRIES_PER_RULE};
+use super::special::{measure_special, SpecialAvailability, SpecialContext, SpecialKind, SpecialMeasure};
+use super::walk::{measure_all, Measure, MeasureEvents, MeasureTally, WalkSpec, MAX_ENTRIES_PER_RULE};
 use super::{
-    DeepCleanupGroup, DeepCleanupProgress, DeepCleanupRuleExtras, DeepCleanupRuleResult,
-    DeepCleanupRuleStatus, DeepCleanupScan,
+    DeepCleanupGroup, DeepCleanupLateResult, DeepCleanupProgress, DeepCleanupRuleExtras, DeepCleanupRuleResult,
+    DeepCleanupRuleStatus, DeepCleanupScan, DeepCleanupScanReason, LateResultFn,
 };
-use crate::cleaner::{check_cancel, CANCELLED};
+use crate::cleaner::{check_cancel, operation_generation, CANCELLED};
 use crate::shared::{CoreError, CoreResult};
 
-const MAX_WORKERS: usize = 4;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
-/// Worker-side batching: send a progress delta at most every N files.
-const TICK_FILES: u64 = 256;
+/// How long the scan still waits for tools once every file is measured. Tools start together
+/// with the file scan, so a short scan gives them `TOOL_MINIMUM` from the start instead.
+const TOOL_GRACE: Duration = Duration::from_millis(300);
+const TOOL_MINIMUM: Duration = Duration::from_millis(1500);
 
 /// Lowercase image names of `names` that are running now. A failed probe is
 /// treated as "none running"; execution still counts locked files honestly.
@@ -114,110 +115,137 @@ fn rule_result(
 }
 
 enum Msg {
-    Tick { rule_id: String, path: String, items: u64, bytes: u64 },
-    Done { job: usize, results: CoreResult<Vec<DeepCleanupRuleResult>> },
+    /// One file rule is measured.
+    Files,
+    Provider(usize, CoreResult<Vec<DeepCleanupRuleResult>>),
+    /// A tool or Windows handler (catalog index) answered.
+    Special(usize, SpecialMeasure),
 }
 
-#[derive(Clone, Copy)]
-enum Job {
-    Catalog(usize),
-    Provider(usize),
+/// Live numbers for the progress card, written by every worker without waiting.
+struct Live {
+    files: AtomicU64,
+    bytes: AtomicU64,
+    /// Catalog index of the rule read last; `usize::MAX` outside the catalog.
+    rule: AtomicUsize,
+    path: Mutex<PathBuf>,
+    /// The shown path is still unread; cleared by the reader, so workers copy one path per tick.
+    path_is_new: AtomicBool,
 }
 
-struct ScanEnv<'a> {
-    rules: &'a [CatalogRule],
-    resolved: &'a [ResolvedRule],
-    excluded: &'a [HashSet<String>],
-    providers: &'a [&'static dyn DeepCleanupProvider],
-    running: &'a HashSet<String>,
-    safety: &'a SafetyContext,
-    is_admin: bool,
-    now: SystemTime,
-}
-
-fn scan_catalog_rule(env: &ScanEnv<'_>, index: usize, tx: &mpsc::Sender<Msg>) -> DeepCleanupRuleResult {
-    let rule = &env.rules[index];
-    let running = running_for(rule, env.running);
-    match rule.kind {
-        RuleKind::Special(kind) => {
-            let ctx = SpecialContext { is_admin: env.is_admin };
-            let measured = measure_special(kind, &ctx);
-            let tally = MeasureTally {
-                bytes: measured.bytes,
-                files: measured.items,
-                ..MeasureTally::default()
-            };
-            let applicable = !matches!(measured.availability, SpecialAvailability::NotApplicable(_));
-            let mut result = rule_result(rule, tally, applicable, 0, running, env.is_admin);
-            result.extras.artifacts = measured.artifacts;
-            match measured.availability {
-                SpecialAvailability::Measured => {}
-                SpecialAvailability::Unmeasured(reason) => {
-                    result.status = DeepCleanupRuleStatus::Unmeasured;
-                    result.selected = false;
-                    result.extras.reason = Some(reason);
-                }
-                SpecialAvailability::NotApplicable(reason) => result.extras.reason = reason,
-            }
-            result
+impl Live {
+    fn new() -> Self {
+        Self {
+            files: AtomicU64::new(0),
+            bytes: AtomicU64::new(0),
+            rule: AtomicUsize::new(usize::MAX),
+            path: Mutex::new(PathBuf::new()),
+            path_is_new: AtomicBool::new(false),
         }
-        RuleKind::Files => {
-            let resolved = &env.resolved[index];
-            let spec = WalkSpec {
-                matcher: &rule.spec.matcher,
-                excluded: &env.excluded[index],
-            };
-            let mut total = MeasureTally::default();
-            let mut pending_items = 0u64;
-            let mut pending_bytes = 0u64;
-            for root in &resolved.roots {
-                if total.cancelled || total.limited {
-                    break;
-                }
-                let budget = MAX_ENTRIES_PER_RULE.saturating_sub(total.entries);
-                let tally = measure_root(root, &spec, budget, env.now, &mut |path: &Path, len| {
-                    pending_items += 1;
-                    pending_bytes += len;
-                    if pending_items >= TICK_FILES {
-                        let _ = tx.send(Msg::Tick {
-                            rule_id: rule.spec.id.clone(),
-                            path: path.display().to_string(),
-                            items: pending_items,
-                            bytes: pending_bytes,
-                        });
-                        pending_items = 0;
-                        pending_bytes = 0;
-                    }
-                });
-                total.absorb(tally);
+    }
+
+    fn saw(&self, rule: usize, path: &Path, files: u64, bytes: u64) {
+        self.files.fetch_add(files, Ordering::Relaxed);
+        self.bytes.fetch_add(bytes, Ordering::Relaxed);
+        if !self.path_is_new.swap(true, Ordering::Relaxed) {
+            self.rule.store(rule, Ordering::Relaxed);
+            if let Ok(mut shown) = self.path.try_lock() {
+                *shown = path.to_path_buf();
             }
-            if pending_items > 0 {
-                let _ = tx.send(Msg::Tick {
-                    rule_id: rule.spec.id.clone(),
-                    path: String::new(),
-                    items: pending_items,
-                    bytes: pending_bytes,
-                });
-            }
-            rule_result(rule, total, !resolved.roots.is_empty(), resolved.refused, running, env.is_admin)
         }
+    }
+
+    fn path(&self) -> String {
+        self.path_is_new.store(false, Ordering::Relaxed);
+        self.path.lock().map(|p| p.display().to_string()).unwrap_or_default()
     }
 }
 
-fn run_job(env: &ScanEnv<'_>, job: Job, tx: &mpsc::Sender<Msg>) -> CoreResult<Vec<DeepCleanupRuleResult>> {
-    match job {
-        Job::Catalog(i) => Ok(vec![scan_catalog_rule(env, i, tx)]),
-        Job::Provider(i) => {
-            let progress = |rule_id: &str, path: &Path, items: u64, bytes: u64| {
-                let _ = tx.send(Msg::Tick {
-                    rule_id: rule_id.to_string(),
-                    path: path.display().to_string(),
-                    items,
-                    bytes,
-                });
-            };
-            let ctx = ProviderContext::new(env.is_admin, env.running, env.safety, &progress);
-            env.providers[i].scan(&ctx)
+/// Files counted by the last full scan, to judge how far the next one is.
+static LAST_SCAN_FILES: AtomicU64 = AtomicU64::new(0);
+/// Progress is reported in these steps; the last ones are kept for the end of the scan.
+const PROGRESS_STEPS: u64 = 1000;
+const PROGRESS_FILES_END: u64 = 970;
+
+/// How far the scan is, judged by files. Finished rules say little: most end at once and one huge
+/// cache takes nearly all the time, so a bar that counts them would seem stuck. The first scan
+/// has nothing to compare with and approaches the end more slowly the more files it finds.
+fn scan_steps(files: u64, last_files: u64) -> u64 {
+    const FIRST_SCAN_HALFWAY: u64 = 100_000;
+    let whole = if last_files > 0 { last_files.max(files) } else { files + FIRST_SCAN_HALFWAY };
+    PROGRESS_FILES_END * files / whole
+}
+
+fn special_result(rule: &CatalogRule, measured: SpecialMeasure, running: Vec<String>, is_admin: bool) -> DeepCleanupRuleResult {
+    let tally = MeasureTally {
+        bytes: measured.bytes,
+        files: measured.items,
+        ..MeasureTally::default()
+    };
+    let applicable = !matches!(measured.availability, SpecialAvailability::NotApplicable(_));
+    let mut result = rule_result(rule, tally, applicable, 0, running, is_admin);
+    result.extras.artifacts = measured.artifacts;
+    match measured.availability {
+        SpecialAvailability::Measured => {}
+        SpecialAvailability::Unmeasured(reason) => {
+            result.status = DeepCleanupRuleStatus::Unmeasured;
+            result.selected = false;
+            result.extras.reason = Some(reason);
+        }
+        SpecialAvailability::NotApplicable(reason) => result.extras.reason = reason,
+    }
+    result
+}
+
+/// Starts one tool measurement on a thread of its own. It is not joined: a tool that hangs must
+/// not be able to hold up the scan.
+fn start_special(rule: usize, kind: SpecialKind, ctx: SpecialContext, tx: mpsc::Sender<Msg>) {
+    let failed = tx.clone();
+    let spawned = std::thread::Builder::new().name("deep-cleanup-tool".into()).spawn(move || {
+        let measured = measure_special(kind, &ctx);
+        let _ = tx.send(Msg::Special(rule, measured));
+    });
+    if spawned.is_err() {
+        let _ = failed.send(Msg::Special(rule, SpecialMeasure::unmeasured(DeepCleanupScanReason::Failed)));
+    }
+}
+
+/// The scan is over, but these tools have not answered yet.
+struct LateTools {
+    rx: mpsc::Receiver<Msg>,
+    waiting: BTreeSet<usize>,
+    stop: Arc<AtomicBool>,
+    generation: u64,
+    rules: &'static [CatalogRule],
+    running: HashSet<String>,
+    is_admin: bool,
+}
+
+impl LateTools {
+    /// Reports every remaining tool exactly once: its size, or that it took too long when the
+    /// next operation started first (a tool must never measure while something is being cleaned).
+    fn finish(mut self, still_current: &dyn Fn() -> bool, on_late: &LateResultFn) {
+        let report = |rule: usize, measured: SpecialMeasure| {
+            let spec = &self.rules[rule];
+            on_late(DeepCleanupLateResult {
+                scan_id: self.generation,
+                rule: special_result(spec, measured, running_for(spec, &self.running), self.is_admin),
+            });
+        };
+        while !self.waiting.is_empty() && still_current() {
+            match self.rx.recv_timeout(PROGRESS_INTERVAL) {
+                Ok(Msg::Special(rule, measured)) => {
+                    if self.waiting.remove(&rule) {
+                        report(rule, measured);
+                    }
+                }
+                Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        self.stop.store(true, Ordering::Relaxed);
+        for rule in &self.waiting {
+            report(*rule, SpecialMeasure::unmeasured(DeepCleanupScanReason::TimedOut));
         }
     }
 }
@@ -234,28 +262,68 @@ pub(super) fn available_groups(
     groups.into_iter().collect()
 }
 
-pub(super) fn run<F>(on_progress: F) -> CoreResult<DeepCleanupScan>
+pub(super) fn run<F>(on_progress: F, on_late: Option<LateResultFn>) -> CoreResult<DeepCleanupScan>
 where
     F: FnMut(DeepCleanupProgress),
 {
-    run_filtered(None, on_progress)
+    run_filtered(None, on_progress, on_late)
 }
 
 /// Scan catalog rules whose group is in `only_groups` (providers are skipped), or
 /// everything when `only_groups` is `None`. Ownership exclusions are still computed
 /// over the whole catalog so a filtered scan measures exactly what a full scan would.
-pub(super) fn run_filtered<F>(only_groups: Option<&[DeepCleanupGroup]>, mut on_progress: F) -> CoreResult<DeepCleanupScan>
+///
+/// The scan never waits long for a tool (docker, conda, rustup, Windows handlers). One that has
+/// not answered shortly after the files are done is returned as `unmeasured`; with `on_late` its
+/// result follows through that callback.
+pub(super) fn run_filtered<F>(
+    only_groups: Option<&[DeepCleanupGroup]>,
+    mut on_progress: F,
+    on_late: Option<LateResultFn>,
+) -> CoreResult<DeepCleanupScan>
 where
     F: FnMut(DeepCleanupProgress),
 {
     let started = Instant::now();
+    let generation = operation_generation();
     let rules = catalog_or_error()?;
     let in_scope = |rule: &CatalogRule| only_groups.is_none_or(|groups| groups.contains(&rule.spec.group));
     let providers = if only_groups.is_some() { Vec::new() } else { registered_providers() };
     let is_admin = pctoolkit_platform::is_user_admin();
-    let safety = SafetyContext::from_env();
-    let bases = BaseDirs::from_env();
 
+    let live = Live::new();
+    let last_files = if only_groups.is_none() { LAST_SCAN_FILES.load(Ordering::Relaxed) } else { 0 };
+    let mut progress = |waiting_for: Option<usize>| {
+        let files = live.files.load(Ordering::Relaxed);
+        // Only tools are left: name the tool instead of the last file that was read.
+        let shown = waiting_for.unwrap_or_else(|| live.rule.load(Ordering::Relaxed));
+        let rule = rules.get(shown).map(|r| &r.spec);
+        on_progress(DeepCleanupProgress {
+            phase: "scanning".into(),
+            current_path: if waiting_for.is_some() { String::new() } else { live.path() },
+            items_scanned: files,
+            bytes_scanned: live.bytes.load(Ordering::Relaxed),
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            message: rule.map_or_else(|| "deepCleaner.preparing".into(), |r| r.name_key.clone()),
+            current: if waiting_for.is_some() { PROGRESS_FILES_END } else { scan_steps(files, last_files) },
+            total: PROGRESS_STEPS,
+            rule_id: rule.map(|r| r.id.clone()),
+        });
+    };
+    progress(None);
+
+    let (tx, rx) = mpsc::channel::<Msg>();
+    let stop = Arc::new(AtomicBool::new(false));
+    // Tools start first and run next to the file scan, so most have answered when it ends.
+    let mut waiting: BTreeSet<usize> = BTreeSet::new();
+    for (index, rule) in rules.iter().enumerate().filter(|(_, rule)| in_scope(rule)) {
+        if let RuleKind::Special(kind) = rule.kind {
+            waiting.insert(index);
+            start_special(index, kind, SpecialContext::new(is_admin, Arc::clone(&stop)), tx.clone());
+        }
+    }
+
+    let safety = SafetyContext::from_env();
     let mut process_names: BTreeSet<String> = rules
         .iter()
         .filter(|r| in_scope(r))
@@ -266,131 +334,107 @@ where
     }
     let running = running_process_set(&process_names);
 
-    on_progress(DeepCleanupProgress {
-        phase: "scanning".into(),
-        current_path: String::new(),
-        items_scanned: 0,
-        bytes_scanned: 0,
-        elapsed_ms: started.elapsed().as_millis() as u64,
-        message: "deepCleaner.preparing".into(),
-        current: 0,
-        total: 1,
-        rule_id: None,
-    });
-
-    let resolved: Vec<ResolvedRule> = rules.iter().map(|r| resolve_rule(r, &bases, &safety)).collect();
+    let resolved = resolve_catalog(rules);
     let excluded = ownership_exclusions(&resolved);
     check_cancel()?;
 
-    let jobs: Vec<Job> = (0..rules.len())
-        .filter(|&i| in_scope(&rules[i]))
-        .map(Job::Catalog)
-        .chain((0..providers.len()).map(Job::Provider))
+    let file_rules: Vec<usize> = (0..rules.len())
+        .filter(|&i| in_scope(&rules[i]) && matches!(rules[i].kind, RuleKind::Files))
         .collect();
-    let total = jobs.len() as u64;
-    let env = ScanEnv {
-        rules,
-        resolved: &resolved,
-        excluded: &excluded,
-        providers: &providers,
-        running: &running,
-        safety: &safety,
-        is_admin,
-        now: SystemTime::now(),
-    };
-    let workers = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1)
-        .clamp(1, MAX_WORKERS);
-    let next = AtomicUsize::new(0);
-    let mut outputs: Vec<Option<Vec<DeepCleanupRuleResult>>> = vec![None; jobs.len()];
-    let mut first_error: Option<CoreError> = None;
+    let measures: Vec<Measure<'_>> = file_rules
+        .iter()
+        .map(|&i| {
+            let spec = WalkSpec { matcher: &rules[i].spec.matcher, excluded: &excluded[i] };
+            Measure::new(spec, resolved[i].roots.clone())
+        })
+        .collect();
+
+    let mut files_left = file_rules.len() + providers.len();
+    let mut specials: BTreeMap<usize, SpecialMeasure> = BTreeMap::new();
+    let mut provided: Vec<Vec<DeepCleanupRuleResult>> = vec![Vec::new(); providers.len()];
 
     std::thread::scope(|scope| {
-        let (tx, rx) = mpsc::channel::<Msg>();
-        for _ in 0..workers {
+        let (live, running, safety, measures) = (&live, &running, &safety, &measures);
+        for (index, provider) in providers.iter().enumerate() {
             let tx = tx.clone();
-            let env = &env;
-            let jobs = &jobs;
-            let next = &next;
-            scope.spawn(move || loop {
-                if CANCELLED.load(Ordering::Relaxed) {
-                    break;
-                }
-                let i = next.fetch_add(1, Ordering::SeqCst);
-                let Some(job) = jobs.get(i).copied() else {
-                    break;
-                };
-                let results = run_job(env, job, &tx);
-                if tx.send(Msg::Done { job: i, results }).is_err() {
-                    break;
-                }
+            scope.spawn(move || {
+                let report = |_: &str, path: &Path, files: u64, bytes: u64| live.saw(usize::MAX, path, files, bytes);
+                let results = provider.scan(&ProviderContext::new(is_admin, running, safety, &report));
+                let _ = tx.send(Msg::Provider(index, results));
             });
         }
-        drop(tx);
+        let file_rules = &file_rules;
+        scope.spawn(move || {
+            let events = MeasureEvents {
+                on_folder: &|m, folder, files, bytes| live.saw(file_rules[m], folder, files, bytes),
+                on_done: &|_| {
+                    let _ = tx.send(Msg::Files);
+                },
+            };
+            measure_all(measures, MAX_ENTRIES_PER_RULE, SystemTime::now(), &events);
+        });
 
-        let mut items = 0u64;
-        let mut bytes = 0u64;
-        let mut done = 0u64;
-        let mut last_path = String::new();
-        let mut last_rule: Option<String> = None;
-        let mut last_emit: Option<Instant> = None;
+        let mut last_emit = Instant::now();
+        let mut files_done_at = None;
         loop {
-            let mut force = false;
-            match rx.recv_timeout(PROGRESS_INTERVAL) {
-                Ok(Msg::Tick { rule_id, path, items: i, bytes: b }) => {
-                    items += i;
-                    bytes += b;
-                    if !path.is_empty() {
-                        last_path = path;
-                    }
-                    last_rule = Some(rule_id);
+            if files_left == 0 {
+                let since = *files_done_at.get_or_insert_with(Instant::now);
+                let patience_over = since.elapsed() >= TOOL_GRACE && started.elapsed() >= TOOL_MINIMUM;
+                if waiting.is_empty() || patience_over || CANCELLED.load(Ordering::Relaxed) {
+                    break;
                 }
-                Ok(Msg::Done { job, results }) => {
-                    done += 1;
-                    force = true;
-                    match results {
-                        Ok(list) => outputs[job] = Some(list),
-                        Err(CoreError::OperationCancelled) => {}
-                        // A failing provider must not sink the whole scan.
-                        Err(e) => {
-                            if matches!(jobs[job], Job::Catalog(_)) && first_error.is_none() {
-                                first_error = Some(e);
-                            }
-                        }
-                    }
+            }
+            match rx.recv_timeout(PROGRESS_INTERVAL) {
+                Ok(Msg::Files) => files_left -= 1,
+                // A failing provider must not sink the whole scan.
+                Ok(Msg::Provider(index, results)) => {
+                    files_left -= 1;
+                    provided[index] = results.unwrap_or_default();
+                }
+                Ok(Msg::Special(index, measured)) => {
+                    waiting.remove(&index);
+                    specials.insert(index, measured);
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
-            if force || last_emit.is_none_or(|t| t.elapsed() >= PROGRESS_INTERVAL) {
-                last_emit = Some(Instant::now());
-                let message = last_rule
-                    .as_deref()
-                    .and_then(|id| rules.iter().find(|r| r.spec.id == id))
-                    .map(|r| r.spec.name_key.clone())
-                    .unwrap_or_else(|| "deepCleaner.preparing".into());
-                on_progress(DeepCleanupProgress {
-                    phase: "scanning".into(),
-                    current_path: last_path.clone(),
-                    items_scanned: items,
-                    bytes_scanned: bytes,
-                    elapsed_ms: started.elapsed().as_millis() as u64,
-                    message,
-                    current: done,
-                    total,
-                    rule_id: last_rule.clone(),
-                });
+            if last_emit.elapsed() >= PROGRESS_INTERVAL {
+                last_emit = Instant::now();
+                progress((files_left == 0).then(|| waiting.first().copied()).flatten());
             }
         }
     });
 
+    if waiting.is_empty() || on_late.is_none() || CANCELLED.load(Ordering::Relaxed) {
+        stop.store(true, Ordering::Relaxed);
+    }
     check_cancel()?;
-    if let Some(error) = first_error {
-        return Err(error);
+    if only_groups.is_none() {
+        LAST_SCAN_FILES.store(live.files.load(Ordering::Relaxed), Ordering::Relaxed);
     }
 
-    let rules_out: Vec<DeepCleanupRuleResult> = outputs.into_iter().flatten().flatten().collect();
+    let unanswered = if on_late.is_some() { DeepCleanupScanReason::Measuring } else { DeepCleanupScanReason::TimedOut };
+    let mut rules_out: Vec<DeepCleanupRuleResult> = Vec::new();
+    let mut measured_files = file_rules.iter().zip(&measures).peekable();
+    for (index, rule) in rules.iter().enumerate().filter(|(_, rule)| in_scope(rule)) {
+        let running = running_for(rule, &running);
+        if let Some((_, measure)) = measured_files.next_if(|(i, _)| **i == index) {
+            let roots = &resolved[index];
+            rules_out.push(rule_result(rule, measure.tally(), !roots.roots.is_empty(), roots.refused, running, is_admin));
+        } else {
+            let measured = specials.remove(&index).unwrap_or_else(|| SpecialMeasure::unmeasured(unanswered));
+            rules_out.push(special_result(rule, measured, running, is_admin));
+        }
+    }
+    rules_out.extend(provided.into_iter().flatten());
+
+    if let (Some(on_late), false) = (on_late, waiting.is_empty()) {
+        let late = LateTools { rx, waiting, stop, generation, rules, running: running.clone(), is_admin };
+        let _ = std::thread::Builder::new().name("deep-cleanup-late".into()).spawn(move || {
+            late.finish(&|| operation_generation() == generation, &on_late);
+        });
+    }
+
     let (items, bytes) = rules_out
         .iter()
         .fold((0u64, 0u64), |(i, b), r| (i + r.item_count, b + r.bytes));
@@ -401,11 +445,12 @@ where
         bytes_scanned: bytes,
         elapsed_ms: started.elapsed().as_millis() as u64,
         message: "complete".into(),
-        current: total,
-        total,
+        current: PROGRESS_STEPS,
+        total: PROGRESS_STEPS,
         rule_id: None,
     });
     Ok(DeepCleanupScan {
+        scan_id: generation,
         groups: available_groups(rules, &providers),
         rules: rules_out,
         is_admin,
@@ -425,6 +470,57 @@ mod tests {
     }
 
     #[test]
+    fn the_bar_follows_the_files_and_never_reaches_the_end_early() {
+        assert_eq!(scan_steps(0, 0), 0);
+        assert_eq!(scan_steps(0, 500), 0);
+        assert_eq!(scan_steps(250, 500), PROGRESS_FILES_END / 2);
+        // More files than last time: wait at the end instead of running past it.
+        assert_eq!(scan_steps(900, 500), PROGRESS_FILES_END);
+        let first: Vec<u64> = [0, 1_000, 100_000, 900_000, 5_000_000].map(|files| scan_steps(files, 0)).to_vec();
+        assert!(first.windows(2).all(|pair| pair[0] < pair[1]), "{first:?}");
+        assert!(first[4] < PROGRESS_FILES_END);
+    }
+
+    #[test]
+    fn late_tools_report_once_and_stop_when_something_else_starts() {
+        let rules = catalog().expect("valid catalog");
+        let tools: Vec<usize> = (0..rules.len()).filter(|&i| matches!(rules[i].kind, RuleKind::Special(_))).take(2).collect();
+        let run = |still_current: bool, answer: bool| {
+            let (tx, rx) = mpsc::channel();
+            let stop = Arc::new(AtomicBool::new(false));
+            if answer {
+                for &tool in &tools {
+                    tx.send(Msg::Special(tool, SpecialMeasure::unmeasured(DeepCleanupScanReason::Failed))).unwrap();
+                }
+            }
+            let late = LateTools {
+                rx,
+                waiting: tools.iter().copied().collect(),
+                stop: Arc::clone(&stop),
+                generation: 7,
+                rules,
+                running: HashSet::new(),
+                is_admin: false,
+            };
+            let (out_tx, out) = mpsc::channel();
+            late.finish(&|| still_current, &(Box::new(move |r| out_tx.send(r).unwrap()) as LateResultFn));
+            drop(tx);
+            assert!(stop.load(Ordering::Relaxed), "tools are told to stop at the end");
+            out.iter()
+                .map(|r: DeepCleanupLateResult| {
+                    assert_eq!(r.scan_id, 7);
+                    (r.rule.id, r.rule.extras.reason)
+                })
+                .collect::<Vec<_>>()
+        };
+        let ids: Vec<String> = tools.iter().map(|&i| rules[i].spec.id.clone()).collect();
+        let expected = |reason| ids.iter().map(|id| (id.clone(), Some(reason))).collect::<Vec<_>>();
+        assert_eq!(run(true, true), expected(DeepCleanupScanReason::Failed), "the tool's own answer is passed on");
+        // Another scan or cleanup has started: nothing is waited for, every row gets an end.
+        assert_eq!(run(false, false), expected(DeepCleanupScanReason::TimedOut));
+    }
+
+    #[test]
     fn scan_status_precedence() {
         use DeepCleanupRuleStatus::*;
         assert_eq!(scan_status(false, 10, true, true), NotApplicable);
@@ -440,7 +536,12 @@ mod tests {
     fn scan_smoke_on_this_machine() {
         let started = Instant::now();
         let mut events = 0u32;
-        let scan = run(|_| events += 1).expect("scan");
+        let (late_tx, late_rx) = mpsc::channel();
+        let on_late: LateResultFn = Box::new(move |late| {
+            let _ = late_tx.send((late.rule.id, late.rule.status, late.rule.bytes));
+        });
+        let scan = run(|_| events += 1, Some(on_late)).expect("scan");
+        let total_ms = started.elapsed().as_millis();
         assert!(events >= 2);
         let mut projects = 0usize;
         let mut ai = 0usize;
@@ -467,8 +568,11 @@ mod tests {
             "projects={projects} aiModels={ai} rules={} isAdmin={} totalMs={}",
             scan.rules.len(),
             scan.is_admin,
-            started.elapsed().as_millis()
+            total_ms
         );
+        for (id, status, bytes) in late_rx {
+            println!("late {id} {status:?} bytes={bytes} afterMs={}", started.elapsed().as_millis());
+        }
     }
 
     #[test]
