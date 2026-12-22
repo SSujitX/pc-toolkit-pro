@@ -9,8 +9,8 @@
 //! Safety beyond the shared walk policy:
 //! - the walk is bounded (depth / folders / projects / time) and reports
 //!   `discoveryLimited` instead of running unbounded;
-//! - link-like entries, hidden folders, VCS metadata, virtual environments, and
-//!   artifact folders are never descended;
+//! - link-like entries, hidden folders, VCS metadata, virtual environments,
+//!   artifact folders, and folders that belong to a cache rule are never descended;
 //! - an artifact must be a real directory strictly inside its project; nested
 //!   artifacts keep only the shallowest; an artifact that holds `.git` is skipped;
 //! - in a git repository root with a `.gitignore`, an artifact whose name the
@@ -23,14 +23,24 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::execute::exec_status;
 use super::provider::{DeepCleanupProvider, ProviderContext};
-use super::safety::{is_link_like, is_strict_descendant, path_key, RootPolicy, RootRefusal, SafetyContext, VCS_SEGMENTS};
-use super::walk::{clean_directory, measure_directory, CleanMode, CleanTally, MeasureTally};
+use super::matcher::MatcherSpec;
+use crate::folder_tree::{read_folder, run_tree};
+use super::resolve::resolve_catalog;
+use super::safety::{
+    is_link_like, is_link_like_attributes, is_strict_descendant, path_key, validate_root, RootPolicy, RootRefusal, SafetyContext, VCS_SEGMENTS,
+};
+use super::walk::{
+    clean_directory, measure_all, CleanMode, CleanTally, Measure, MeasureEvents, MeasureTally, WalkSpec,
+    MAX_ENTRIES_PER_RULE,
+};
 use super::{
     DeepCleanupExecReason, DeepCleanupExecStatus, DeepCleanupGroup, DeepCleanupRisk, DeepCleanupRuleExecResult,
     DeepCleanupRuleExtras, DeepCleanupRuleResult, DeepCleanupRuleStatus, DeepCleanupScanReason,
@@ -47,8 +57,7 @@ const ACTIVE_WINDOW: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// of the same scan.
 const SHARED_DISCOVERY_TTL: Duration = Duration::from_secs(15);
 /// Results beyond this many projects (largest first) are dropped.
-const MAX_RESULTS: usize = 300;
-const MEASURE_WORKERS: usize = 4;
+const MAX_RESULTS: usize = 1_000;
 const GITIGNORE_CAP: u64 = 64 * 1024;
 
 const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
@@ -232,9 +241,9 @@ impl Default for DiscoveryLimits {
     fn default() -> Self {
         Self {
             max_depth: 12,
-            max_dirs: 300_000,
-            max_projects: 5_000,
-            time_budget: Duration::from_secs(25),
+            max_dirs: 3_000_000,
+            max_projects: 20_000,
+            time_budget: Duration::from_secs(120),
         }
     }
 }
@@ -247,8 +256,8 @@ impl DiscoveryLimits {
         }
         let base = Self::default();
         Self {
-            max_dirs: base.max_dirs + 300_000 * extra as u64,
-            time_budget: base.time_budget + Duration::from_secs(20 * extra as u64),
+            max_dirs: base.max_dirs + 3_000_000 * extra as u64,
+            time_budget: base.time_budget + Duration::from_secs(60 * extra as u64),
             ..base
         }
     }
@@ -277,21 +286,8 @@ fn cancelled() -> bool {
     CANCELLED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-fn attributes(meta: &fs::Metadata) -> u32 {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        meta.file_attributes()
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = meta;
-        0
-    }
-}
-
-fn is_hidden(name_lower: &str, meta: &fs::Metadata) -> bool {
-    name_lower.starts_with('.') || attributes(meta) & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0
+fn is_hidden(name_lower: &str, attributes: u32) -> bool {
+    name_lower.starts_with('.') || attributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0
 }
 
 /// A real (non-link) directory, checked without following links.
@@ -312,32 +308,30 @@ struct Listing {
 }
 
 fn list_dir(dir: &Path) -> Option<Listing> {
-    let read = fs::read_dir(dir).ok()?;
     let mut listing = Listing {
         files: HashSet::new(),
         dirs: Vec::new(),
         newest_file: None,
     };
-    for entry in read.flatten() {
-        // Windows: from the directory enumeration, links are not followed.
-        let Ok(meta) = entry.metadata() else { continue };
-        if is_link_like(&meta) {
-            continue;
+    read_folder(dir, |entry| {
+        if is_link_like_attributes(entry.attributes) {
+            return ControlFlow::Continue(());
         }
-        let lower = entry.file_name().to_string_lossy().to_lowercase();
-        if meta.is_dir() {
+        let name = entry.name();
+        let lower = name.to_string_lossy().to_lowercase();
+        if entry.is_dir {
             listing.dirs.push(ChildDir {
-                hidden: is_hidden(&lower, &meta),
+                hidden: is_hidden(&lower, entry.attributes),
                 lower,
-                path: entry.path(),
+                path: dir.join(&name),
             });
-        } else if meta.is_file() {
-            if let Ok(modified) = meta.modified() {
-                listing.newest_file = Some(listing.newest_file.map_or(modified, |n| n.max(modified)));
-            }
+        } else {
+            listing.newest_file = listing.newest_file.max(entry.modified);
             listing.files.insert(lower);
         }
-    }
+        ControlFlow::Continue(())
+    })
+    .ok()?;
     Some(listing)
 }
 
@@ -458,74 +452,113 @@ fn bump_newest(projects: &mut [Project], mut owner: Option<usize>, time: SystemT
 
 /// Drop artifacts that lie inside another artifact (keep the shallowest).
 pub(crate) fn keep_shallowest(projects: &mut [Project]) {
-    let all: Vec<PathBuf> = projects.iter().flat_map(|p| p.artifacts.iter().cloned()).collect();
+    let all: HashSet<String> = projects.iter().flat_map(|p| p.artifacts.iter()).map(|a| path_key(a)).collect();
     for project in projects.iter_mut() {
-        project
-            .artifacts
-            .retain(|a| !all.iter().any(|other| is_strict_descendant(a, other)));
+        project.artifacts.retain(|artifact| {
+            let key = path_key(artifact);
+            // Look up each parent folder instead of comparing every pair of artifacts.
+            !key.match_indices('\\').any(|(end, _)| all.contains(&key[..end]))
+        });
     }
 }
 
-/// Bounded walk over `roots`. `on_dir` receives every visited folder (UI progress).
-pub(crate) fn discover(roots: &[PathBuf], limits: DiscoveryLimits, on_dir: &dyn Fn(&Path)) -> Discovery {
+/// Bounded walk over `roots`, shared between several threads. `on_dir` receives some of the
+/// visited folders (UI progress). Projects are returned sorted by path.
+///
+/// `caches` holds the `path_key`s of folders that belong to cache rules. They are not entered:
+/// a download cache (Go modules, for example) is full of other people's projects, and deleting
+/// a `dist` folder in there would damage the cache.
+pub(crate) fn discover(
+    roots: &[PathBuf],
+    caches: &HashSet<String>,
+    limits: DiscoveryLimits,
+    on_dir: &(dyn Fn(&Path) + Sync),
+) -> Discovery {
     let started = Instant::now();
-    let mut out = Discovery::default();
-    let mut visited = 0u64;
+    let visited = AtomicU64::new(0);
+    let limited = AtomicBool::new(false);
+    let found: Mutex<Vec<Project>> = Mutex::new(Vec::new());
     let mut seen_roots = HashSet::new();
-    let mut stack: Vec<Frame> = Vec::new();
-    for root in roots.iter().rev() {
-        if seen_roots.insert(path_key(root)) && real_dir(root) {
-            stack.push(Frame {
-                dir: root.clone(),
-                depth: 0,
-                owner: None,
-                py_owner: None,
-            });
-        }
-    }
+    let seeds: Vec<Frame> = roots
+        .iter()
+        .filter(|root| !caches.contains(&path_key(root)) && seen_roots.insert(path_key(root)) && real_dir(root))
+        .map(|root| Frame { dir: root.clone(), depth: 0, owner: None, py_owner: None })
+        .collect();
 
-    while let Some(frame) = stack.pop() {
-        if cancelled() {
-            break;
+    run_tree(seeds, &|frame: Frame, next| {
+        if cancelled() || limited.load(Ordering::Relaxed) {
+            return;
         }
-        if visited >= limits.max_dirs
-            || out.projects.len() >= limits.max_projects
-            || started.elapsed() >= limits.time_budget
-        {
-            out.limited = true;
-            break;
+        let count = visited.fetch_add(1, Ordering::Relaxed);
+        if count >= limits.max_dirs || started.elapsed() >= limits.time_budget {
+            limited.store(true, Ordering::Relaxed);
+            return;
         }
-        visited += 1;
-        if visited % 256 == 0 {
+        if count % 64 == 0 {
             on_dir(&frame.dir);
         }
-        let Some(listing) = list_dir(&frame.dir) else { continue };
-        // Virtual environments carry thousands of third-party markers.
-        if listing.files.contains("pyvenv.cfg") {
-            continue;
+        let queued = next.len();
+        discover_folder(frame, &limits, &found, &limited, next);
+        if !caches.is_empty() {
+            let mut children = next.split_off(queued);
+            children.retain(|child| !caches.contains(&path_key(&child.dir)));
+            next.append(&mut children);
         }
+    });
 
-        let mut owner = frame.owner;
-        let mut py_owner = frame.py_owner;
-        let ecosystems = detect(&listing);
-        let mut skip: Vec<&'static str> = Vec::new();
-        if !ecosystems.is_empty() {
-            let index = out.projects.len();
-            let mut newest = None;
-            if let Ok(meta) = fs::symlink_metadata(frame.dir.join(".git").join("index")) {
-                newest = meta.modified().ok();
+    let mut projects = found.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner());
+    keep_shallowest(&mut projects);
+    // The threads find them in any order; `parent` indexes are not used after this point.
+    projects.sort_by_cached_key(|p| path_key(&p.path));
+    Discovery { projects, limited: limited.into_inner() }
+}
+
+/// Reads one folder: records it when it is a project, passes its newest file time on to the
+/// projects around it, and queues the subfolders that may hold more projects.
+fn discover_folder(
+    frame: Frame,
+    limits: &DiscoveryLimits,
+    found: &Mutex<Vec<Project>>,
+    limited: &AtomicBool,
+    next: &mut Vec<Frame>,
+) {
+    let Some(listing) = list_dir(&frame.dir) else { return };
+    // Virtual environments carry thousands of third-party markers.
+    if listing.files.contains("pyvenv.cfg") {
+        return;
+    }
+
+    let mut owner = frame.owner;
+    let mut py_owner = frame.py_owner;
+    let ecosystems = detect(&listing);
+    let mut skip: Vec<&'static str> = Vec::new();
+    // Everything that reads the disk happens before the lock is taken.
+    let new_project = (!ecosystems.is_empty()).then(|| {
+        let git_time = fs::symlink_metadata(frame.dir.join(".git").join("index")).ok().and_then(|m| m.modified().ok());
+        let gitignore = gitignore_text(&frame.dir, &listing);
+        let project = Project {
+            path: frame.dir.clone(),
+            ecosystems: ecosystems.iter().map(|e| e.code).collect(),
+            artifacts: resolve_artifacts(&frame.dir, &listing, &ecosystems, gitignore.as_deref()),
+            newest_mtime: None,
+            parent: frame.owner,
+            pycache_ok: ignore_allows(gitignore.as_deref(), "pycache"),
+        };
+        (project, git_time)
+    });
+    let pycache = listing.dirs.iter().find(|d| d.lower == "__pycache__").map(|d| d.path.clone());
+
+    if new_project.is_some() || owner.is_some() {
+        let mut projects = found.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((project, git_time)) = new_project {
+            if projects.len() >= limits.max_projects {
+                limited.store(true, Ordering::Relaxed);
+                return;
             }
-            let gitignore = gitignore_text(&frame.dir, &listing);
-            out.projects.push(Project {
-                path: frame.dir.clone(),
-                ecosystems: ecosystems.iter().map(|e| e.code).collect(),
-                artifacts: resolve_artifacts(&frame.dir, &listing, &ecosystems, gitignore.as_deref()),
-                newest_mtime: None,
-                parent: frame.owner,
-                pycache_ok: ignore_allows(gitignore.as_deref(), "pycache"),
-            });
-            if let Some(time) = newest {
-                bump_newest(&mut out.projects, Some(index), time);
+            let index = projects.len();
+            projects.push(project);
+            if let Some(time) = git_time {
+                bump_newest(&mut projects, Some(index), time);
             }
             owner = Some(index);
             if ecosystems.iter().any(|e| e.pycache) {
@@ -534,39 +567,30 @@ pub(crate) fn discover(roots: &[PathBuf], limits: DiscoveryLimits, on_dir: &dyn 
             skip = artifact_names(&ecosystems);
         }
         if let Some(time) = listing.newest_file {
-            bump_newest(&mut out.projects, owner, time);
+            bump_newest(&mut projects, owner, time);
         }
-        if let Some(py) = py_owner {
-            if let Some(cache) = listing.dirs.iter().find(|d| d.lower == "__pycache__") {
-                let project = &out.projects[py];
-                if project.pycache_ok && is_strict_descendant(&cache.path, &project.path) {
-                    out.projects[py].artifacts.push(cache.path.clone());
-                }
+        if let (Some(py), Some(cache)) = (py_owner, pycache) {
+            let project = &mut projects[py];
+            if project.pycache_ok && is_strict_descendant(&cache, &project.path) {
+                project.artifacts.push(cache);
             }
-        }
-
-        if frame.depth >= limits.max_depth {
-            continue;
-        }
-        for child in listing.dirs.into_iter().rev() {
-            if child.hidden
-                || VCS_SEGMENTS.contains(&child.lower.as_str())
-                || NEVER_DESCEND.contains(&child.lower.as_str())
-                || skip.contains(&child.lower.as_str())
-                || is_artifact_prefix(&ecosystems, &child.lower)
-            {
-                continue;
-            }
-            stack.push(Frame {
-                dir: child.path,
-                depth: frame.depth + 1,
-                owner,
-                py_owner,
-            });
         }
     }
-    keep_shallowest(&mut out.projects);
-    out
+
+    if frame.depth >= limits.max_depth {
+        return;
+    }
+    for child in listing.dirs.into_iter().rev() {
+        if child.hidden
+            || VCS_SEGMENTS.contains(&child.lower.as_str())
+            || NEVER_DESCEND.contains(&child.lower.as_str())
+            || skip.contains(&child.lower.as_str())
+            || is_artifact_prefix(&ecosystems, &child.lower)
+        {
+            continue;
+        }
+        next.push(Frame { dir: child.path, depth: frame.depth + 1, owner, py_owner });
+    }
 }
 
 fn is_onedrive(name_lower: &str) -> bool {
@@ -645,6 +669,13 @@ fn scoped_roots(extra_drives: &[PathBuf]) -> Vec<PathBuf> {
     roots
 }
 
+/// Folders that cache rules of the catalog already cover.
+fn cache_folders() -> HashSet<String> {
+    super::scan::catalog_or_error()
+        .map(|rules| resolve_catalog(rules).iter().flat_map(|rule| rule.roots.iter()).map(|root| path_key(root)).collect())
+        .unwrap_or_default()
+}
+
 struct SharedDiscovery {
     at: Instant,
     /// Extra drives the discovery covered; a scope change invalidates it.
@@ -656,7 +687,7 @@ static SHARED: Mutex<Option<SharedDiscovery>> = Mutex::new(None);
 
 /// One discovery shared by the projects provider and the rustup special kind of
 /// the same scan. Concurrent callers wait for the first.
-fn shared_discovery(on_dir: &dyn Fn(&Path)) -> Arc<Discovery> {
+fn shared_discovery(on_dir: &(dyn Fn(&Path) + Sync)) -> Arc<Discovery> {
     let mut slot = match SHARED.lock() {
         Ok(slot) => slot,
         Err(poisoned) => poisoned.into_inner(),
@@ -668,7 +699,7 @@ fn shared_discovery(on_dir: &dyn Fn(&Path)) -> Arc<Discovery> {
         }
     }
     let limits = DiscoveryLimits::with_extra_drives(extra_drives.len());
-    let discovery = Arc::new(discover(&scoped_roots(&extra_drives), limits, on_dir));
+    let discovery = Arc::new(discover(&scoped_roots(&extra_drives), &cache_folders(), limits, on_dir));
     // A cancelled walk is incomplete; do not let the next scan reuse it.
     if !cancelled() {
         *slot = Some(SharedDiscovery {
@@ -747,51 +778,42 @@ struct ArtifactMeasure {
     refused: u32,
 }
 
-/// Measure every artifact on a small worker pool.
+/// Measure every artifact folder, all of them together.
 fn measure_artifacts(paths: &[PathBuf], ctx: &ProviderContext<'_>) -> Vec<ArtifactMeasure> {
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let results: Mutex<Vec<(usize, ArtifactMeasure)>> = Mutex::new(Vec::with_capacity(paths.len()));
-    std::thread::scope(|scope| {
-        for _ in 0..MEASURE_WORKERS.min(paths.len().max(1)) {
-            scope.spawn(|| loop {
-                if ctx.is_cancelled() {
-                    break;
-                }
-                let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                let Some(path) = paths.get(i) else { break };
-                let mut pending = (0u64, 0u64);
-                let measured = measure_directory(path, ctx.safety, artifact_policy(), &mut |file, len| {
-                    pending.0 += 1;
-                    pending.1 += len;
-                    if pending.0 >= 512 {
-                        ctx.report("projects", file, pending.0, pending.1);
-                        pending = (0, 0);
-                    }
-                });
-                if pending.0 > 0 {
-                    ctx.report("projects", path, pending.0, pending.1);
-                }
-                let item = match measured {
-                    Ok(tally) => ArtifactMeasure { tally, refused: 0 },
-                    Err(RootRefusal::Missing | RootRefusal::Inaccessible) => ArtifactMeasure::default(),
-                    Err(_) => ArtifactMeasure {
-                        refused: 1,
-                        ..ArtifactMeasure::default()
-                    },
-                };
-                if let Ok(mut out) = results.lock() {
-                    out.push((i, item));
-                }
-            });
+    let checks: Vec<OnceLock<Result<(), RootRefusal>>> = paths.iter().map(|_| OnceLock::new()).collect();
+    run_tree((0..paths.len()).collect(), &|i: usize, _| {
+        if !ctx.is_cancelled() {
+            let _ = checks[i].set(validate_root(&paths[i], ctx.safety, artifact_policy()));
         }
     });
-    let mut collected = results.into_inner().unwrap_or_default();
-    collected.sort_by_key(|(i, _)| *i);
-    let mut by_index: Vec<ArtifactMeasure> = (0..paths.len()).map(|_| ArtifactMeasure::default()).collect();
-    for (i, item) in collected {
-        by_index[i] = item;
-    }
-    by_index
+
+    let matcher = MatcherSpec::default();
+    let excluded = HashSet::new();
+    let measures: Vec<Measure<'_>> = paths
+        .iter()
+        .zip(&checks)
+        .map(|(path, check)| {
+            let roots = if matches!(check.get(), Some(Ok(()))) { vec![path.clone()] } else { Vec::new() };
+            Measure::new(WalkSpec { matcher: &matcher, excluded: &excluded }, roots)
+        })
+        .collect();
+    let events = MeasureEvents {
+        on_folder: &|_, folder, files, bytes| ctx.report("projects", folder, files, bytes),
+        on_done: &|_| {},
+    };
+    measure_all(&measures, MAX_ENTRIES_PER_RULE, SystemTime::now(), &events);
+
+    measures
+        .iter()
+        .zip(&checks)
+        .map(|(measure, check)| ArtifactMeasure {
+            tally: measure.tally(),
+            refused: match check.get() {
+                None | Some(Ok(()) | Err(RootRefusal::Missing | RootRefusal::Inaccessible)) => 0,
+                Some(Err(_)) => 1,
+            },
+        })
+        .collect()
 }
 
 fn project_result(
@@ -873,7 +895,12 @@ pub(crate) fn scan_projects(
         .filter(|(r, _)| r.status != DeepCleanupRuleStatus::Clean)
         .collect();
     results.sort_by(|a, b| b.0.bytes.cmp(&a.0.bytes));
-    results.truncate(MAX_RESULTS);
+    if results.len() > MAX_RESULTS {
+        results.truncate(MAX_RESULTS);
+        for (result, _) in &mut results {
+            result.extras.reason.get_or_insert(DeepCleanupScanReason::DiscoveryLimited);
+        }
+    }
     results
 }
 
@@ -893,7 +920,7 @@ pub(crate) fn reconfirm(id: &str, path: &Path, safety: &SafetyContext) -> Result
         max_dirs: 50_000,
         ..DiscoveryLimits::default()
     };
-    let discovery = discover(&[path.to_path_buf()], limits, &|_| {});
+    let discovery = discover(&[path.to_path_buf()], &HashSet::new(), limits, &|_| {});
     let key = path_key(path);
     let project = discovery
         .projects

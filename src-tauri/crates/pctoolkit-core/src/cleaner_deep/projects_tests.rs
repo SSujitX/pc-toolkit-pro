@@ -46,7 +46,7 @@ fn limits() -> DiscoveryLimits {
 }
 
 fn run(root: &Path) -> Discovery {
-    discover(&[root.to_path_buf()], limits(), &|_| {})
+    discover(&[root.to_path_buf()], &HashSet::new(), limits(), &|_| {})
 }
 
 fn find<'a>(d: &'a Discovery, path: &Path) -> Option<&'a Project> {
@@ -186,6 +186,26 @@ fn nested_artifacts_keep_the_shallowest() {
 }
 
 #[test]
+fn folders_of_cache_rules_are_not_searched() {
+    let t = TempTree::new("caches");
+    t.file("mine/package.json", 1);
+    t.file("mine/dist/a.js", 1);
+    t.file("go/pkg/mod/lib@v1/package.json", 1);
+    t.file("go/pkg/mod/lib@v1/dist/shipped.js", 1);
+    t.file("go/src/tool/package.json", 1);
+    let caches: HashSet<String> = [path_key(&t.0.join("go/pkg/mod"))].into_iter().collect();
+
+    let d = discover(&[t.0.clone()], &caches, limits(), &|_| {});
+    assert!(find(&d, &t.0.join("mine")).is_some());
+    assert!(find(&d, &t.0.join("go/src/tool")).is_some(), "folders next to a cache still count");
+    assert!(find(&d, &t.0.join("go/pkg/mod/lib@v1")).is_none());
+    assert_eq!(run(&t.0).projects.len(), 3, "without the cache list it would have been offered");
+
+    let inside = discover(&[t.0.join("go/pkg/mod")], &caches, limits(), &|_| {});
+    assert!(inside.projects.is_empty(), "a cache is not a search root either");
+}
+
+#[test]
 fn recent_sources_mark_a_project_active() {
     let t = TempTree::new("active");
     let old_marker = t.file("old/package.json", 1);
@@ -266,7 +286,7 @@ fn discovery_is_bounded_and_reports_limited() {
         max_projects: 2,
         ..limits()
     };
-    let d = discover(&[t.0.clone()], tight, &|_| {});
+    let d = discover(&[t.0.clone()], &HashSet::new(), tight, &|_| {});
     assert!(d.limited);
     assert!(d.projects.len() <= 2);
 }
@@ -408,7 +428,7 @@ fn scan_results_are_never_preselected_and_flag_active_work() {
 fn projects_smoke_on_this_machine() {
     let started = Instant::now();
     let roots = default_roots();
-    let d = discover(&roots, DiscoveryLimits::default(), &|_| {});
+    let d = discover(&roots, &cache_folders(), DiscoveryLimits::default(), &|_| {});
     let discovered = started.elapsed();
     let running = HashSet::new();
     let safety = SafetyContext::from_env();
