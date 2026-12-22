@@ -156,10 +156,8 @@ mod imp {
     use windows::core::{Interface, BSTR};
     use windows::Win32::Foundation::{VARIANT_FALSE, VARIANT_TRUE};
     use windows::Win32::NetworkManagement::WindowsFirewall::{INetFwPolicy2, NetFwPolicy2, NET_FW_PROFILE_TYPE2};
-    use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, CLSCTX_LOCAL_SERVER,
-        COINIT_MULTITHREADED,
-    };
+    use crate::com::ComScope;
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER, CLSCTX_LOCAL_SERVER};
     use windows::Win32::System::SecurityCenter::{
         IWSCProductList, WSCProductList, WSC_SECURITY_PROVIDER_ANTIVIRUS, WSC_SECURITY_PROVIDER_FIREWALL,
     };
@@ -167,24 +165,6 @@ mod imp {
         AutomaticUpdates, IAutomaticUpdates2, IUpdateSession, UpdateSession,
     };
     use windows::Win32::System::Variant::{VARIANT, VT_DATE};
-
-    /// Balanced COM initialisation for the calling thread (MTA). `RPC_E_CHANGED_MODE` means the
-    /// thread already has an apartment we may use but must not uninitialise.
-    struct ComScope(bool);
-
-    impl ComScope {
-        fn enter() -> Self {
-            Self(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok())
-        }
-    }
-
-    impl Drop for ComScope {
-        fn drop(&mut self) {
-            if self.0 {
-                unsafe { CoUninitialize() };
-            }
-        }
-    }
 
     fn com_error(prefix: &str, e: windows::core::Error) -> PlatformError {
         if e.code().0 as u32 == 0x8007_0005 {
@@ -195,7 +175,7 @@ mod imp {
     }
 
     pub fn list_products(kind: SecurityProductKind) -> PlatformResult<Vec<SecurityProductFact>> {
-        let _com = ComScope::enter();
+        let _com = ComScope::multi_threaded();
         unsafe {
             let list: IWSCProductList = CoCreateInstance(&WSCProductList, None, CLSCTX_INPROC_SERVER)
                 .map_err(|e| com_error("wscCreate", e))?;
@@ -240,7 +220,7 @@ mod imp {
     }
 
     pub fn firewall_profiles() -> PlatformResult<Vec<FirewallProfileFact>> {
-        let _com = ComScope::enter();
+        let _com = ComScope::multi_threaded();
         let policy = firewall_policy()?;
         unsafe {
             let current = policy.CurrentProfileTypes().unwrap_or(0);
@@ -260,7 +240,7 @@ mod imp {
     }
 
     pub fn set_firewall_enabled(profile: FirewallProfileKind, enabled: bool) -> PlatformResult<()> {
-        let _com = ComScope::enter();
+        let _com = ComScope::multi_threaded();
         let policy = firewall_policy()?;
         let value = if enabled { VARIANT_TRUE } else { VARIANT_FALSE };
         unsafe { policy.put_FirewallEnabled(NET_FW_PROFILE_TYPE2(profile.bit()), value) }
@@ -279,7 +259,7 @@ mod imp {
     }
 
     pub fn update_dates() -> PlatformResult<WindowsUpdateDates> {
-        let _com = ComScope::enter();
+        let _com = ComScope::multi_threaded();
         unsafe {
             let au: windows::core::IUnknown =
                 CoCreateInstance(&AutomaticUpdates, None, CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER)
@@ -299,7 +279,7 @@ mod imp {
 
     /// Offline search of the locally cached update catalog. Runs on the caller's thread.
     pub fn search_pending_offline() -> PlatformResult<PendingUpdatesFact> {
-        let _com = ComScope::enter();
+        let _com = ComScope::multi_threaded();
         unsafe {
             let session: IUpdateSession = CoCreateInstance(&UpdateSession, None, CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER)
                 .map_err(|e| com_error("wuaSession", e))?;
